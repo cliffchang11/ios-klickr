@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+tools/.plumesign_config/
+tools/out/
+tools/*.appimage
+tools/plumesign*
+tools/zsign
+*.ipa
+*.zip

@@ -1,0 +1,46 @@
+name: Build Windows Executable (iOS-Klickr.exe)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . pyinstaller
+
+      - name: Build iOS-Klickr.exe
+        run: |
+          pyinstaller --noconfirm --onefile --windowed `
+            --name iOS-Klickr `
+            --paths src `
+            --add-data "assets/ios_klickr.png;assets" `
+            --collect-all pymobiledevice3 `
+            --collect-all developer_disk_image `
+            --hidden-import cv2 `
+            src/ios_klickr/app.py
+
+      - name: Package Windows release zip
+        run: |
+          mkdir release
+          copy dist\iOS-Klickr.exe release\
+          copy start_windows.bat release\
+          Compress-Archive -Path release\* -DestinationPath iOS-Klickr-windows.zip
+
+      - name: Upload Windows executable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iOS-Klickr-windows
+          path: iOS-Klickr-windows.zip
+

@@ -1,0 +1,1169 @@
+"""Main desktop window for iOS Klick'r automation controller."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import threading
+from typing import Optional
+
+import numpy as np
+from PySide6.QtCore import Qt, QObject, QTimer, Signal
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QSpinBox,
+    QSplitter,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..device.base import DeviceDriver
+from ..device.ios_connector import IOSConnector
+from ..device.wda_client import WDAClient
+from ..engine.executor import ExecutorConfig, ScenarioExecutor, StepReport
+from ..engine.mock_device import MockDevice
+from ..models import Action, Condition, ConditionOperator, DetectionType, Event, Rect, Scenario
+from ..script_loader import export_klickr_zip, load_klickr_zip
+from . import scenario_ops
+from .screen_canvas import InteractionMode, ScreenCanvas
+
+
+class _WorkerBridge(QObject):
+    """Thread-safe Qt signal bridge from background threads to GUI."""
+
+    step_signal = Signal(object, object)  # (StepReport, np.ndarray)
+    info_signal = Signal(str)
+    error_signal = Signal(str)
+    stopped_signal = Signal()
+    connect_done_signal = Signal(object, str, str)  # (WDAClient or None, mode_tag, err_msg)
+
+
+class MainWindow(QMainWindow):
+    """Klick'r-style desktop control panel for iOS automation via WDA."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle("iOS Klick'r - Smart AutoClicker Controller")
+        self.resize(1280, 840)
+
+        self._connector = IOSConnector()
+        self._device: Optional[DeviceDriver] = None
+        self._scenario: Optional[Scenario] = None
+        self._scenario_path: Optional[str] = None
+        self._executor: Optional[ScenarioExecutor] = None
+        self._exec_thread: Optional[threading.Thread] = None
+
+        self._pending_roi_mode: Optional[str] = None  # "recapture", "new_cond", "search_area"
+        self._pending_roi_cond: Optional[Condition] = None
+        self._pending_pick_action: Optional[Action] = None
+        self._pending_swipe_action: Optional[Action] = None
+        self._last_preview_ts: float = 0.0
+        self._last_search_area: Rect = Rect(368, 1061, 992, 1743)
+        self._consecutive_errors: int = 0
+
+        self._bridge = _WorkerBridge()
+        self._bridge.step_signal.connect(self._on_step_report)
+        self._bridge.info_signal.connect(self._append_log)
+        self._bridge.error_signal.connect(self._on_worker_error)
+        self._bridge.stopped_signal.connect(self._on_worker_stopped)
+        self._bridge.connect_done_signal.connect(self._on_connect_finished)
+
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setInterval(25)
+        self._preview_timer.timeout.connect(self._on_preview_tick)
+
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setSingleShot(True)
+        self._autosave_timer.setInterval(800)
+        self._autosave_timer.timeout.connect(self._perform_autosave)
+
+        self._config_path = Path.home() / ".config" / "ios_klickr" / "settings.json"
+        self._build_ui()
+        self._auto_load_last_scenario()
+
+    def _build_ui(self) -> None:
+        root = QWidget()
+        self.setCentralWidget(root)
+        main_layout = QVBoxLayout(root)
+
+        # Top toolbar
+        toolbar = QHBoxLayout()
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItems(["iPhone (USB WDA)", "iPhone (Wi-Fi WDA)", "模擬裝置 (Mock 1179x2556)"])
+        self.btn_usb_check = QPushButton("檢查 USB / WDA")
+        self.btn_connect = QPushButton("連線裝置")
+        self.btn_refresh = QPushButton("刷新畫面")
+        self.btn_import = QPushButton("匯入 Klick'r (.zip)")
+        self.btn_save = QPushButton("💾 儲存(覆寫)")
+        self.btn_export = QPushButton("另存 (.zip)")
+        self.btn_run = QPushButton("▶ 開始執行")
+        self.btn_stop = QPushButton("■ 停止")
+        self.btn_stop.setEnabled(False)
+        self.btn_power_save = QPushButton("🔋 省電(12FPS)")
+        self.btn_power_save.setCheckable(True)
+        self.btn_toggle_preview = QPushButton("👁 隱藏畫面")
+        self.btn_toggle_panel = QPushButton("◧ 收合編輯")
+
+        for w in (
+            self.mode_combo,
+            self.btn_usb_check,
+            self.btn_connect,
+            self.btn_refresh,
+            self.btn_import,
+            self.btn_save,
+            self.btn_export,
+            self.btn_run,
+            self.btn_stop,
+            self.btn_power_save,
+            self.btn_toggle_preview,
+            self.btn_toggle_panel,
+        ):
+            toolbar.addWidget(w)
+        toolbar.addStretch()
+        main_layout.addLayout(toolbar)
+
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        main_layout.addWidget(self.splitter, stretch=1)
+
+        # Left screen mirror
+        self.left_box = QWidget()
+        left_layout = QVBoxLayout(self.left_box)
+        left_layout.setContentsMargins(2, 2, 2, 2)
+        self.canvas = ScreenCanvas()
+        self.status_label = QLabel("尚未連線")
+        left_layout.addWidget(self.canvas, stretch=1)
+        left_layout.addWidget(self.status_label)
+        self.splitter.addWidget(self.left_box)
+
+        # Right editor & logs
+        self.right_box = QWidget()
+        right_layout = QVBoxLayout(self.right_box)
+        right_layout.setContentsMargins(2, 2, 2, 2)
+
+        right_layout.addWidget(self._build_event_group(), stretch=2)
+        right_layout.addWidget(self._build_condition_group())
+        right_layout.addWidget(self._build_action_group())
+
+        log_group = QGroupBox("即時偵錯日誌")
+        log_layout = QVBoxLayout(log_group)
+        self.log_view = QTextEdit()
+        self.log_view.setReadOnly(True)
+        log_layout.addWidget(self.log_view)
+        right_layout.addWidget(log_group, stretch=1)
+
+        self.splitter.addWidget(self.right_box)
+        self.splitter.setSizes([500, 780])
+        self._expanded_width = 1280
+        self._expanded_height = 840
+        self._panel_collapsed = False
+        self._preview_hidden = False
+        self.setMinimumSize(220, 60)
+
+        self._connect_signals()
+
+    def _build_event_group(self) -> QGroupBox:
+        ev_group = QGroupBox("事件列表（依優先順序由上而下）")
+        ev_layout = QVBoxLayout(ev_group)
+
+        ev_btns = QHBoxLayout()
+        self.btn_ev_add = QPushButton("+ 新增")
+        self.btn_ev_dup = QPushButton("複製")
+        self.btn_ev_toggle = QPushButton("✓/○ 忽略切換")
+        self.btn_ev_up = QPushButton("▲")
+        self.btn_ev_down = QPushButton("▼")
+        self.btn_ev_del = QPushButton("🗑 刪除")
+        for b in (
+            self.btn_ev_add,
+            self.btn_ev_dup,
+            self.btn_ev_toggle,
+            self.btn_ev_up,
+            self.btn_ev_down,
+            self.btn_ev_del,
+        ):
+            ev_btns.addWidget(b)
+        ev_btns.addStretch()
+        ev_layout.addLayout(ev_btns)
+
+        self.event_list = QListWidget()
+        ev_layout.addWidget(self.event_list)
+
+        ev_props = QHBoxLayout()
+        ev_props.addWidget(QLabel("名稱:"))
+        self.ev_name_edit = QLineEdit()
+        self.ev_op_combo = QComboBox()
+        self.ev_op_combo.addItems(["全部條件 (AND)", "任一條件 (OR)"])
+        self.ev_cooldown_spin = QSpinBox()
+        self.ev_cooldown_spin.setRange(0, 600000)
+        self.ev_cooldown_spin.setSingleStep(100)
+        self.ev_keep_chk = QCheckBox("觸發後繼續偵測")
+        ev_props.addWidget(self.ev_name_edit, stretch=1)
+        ev_props.addWidget(self.ev_op_combo)
+        ev_props.addWidget(QLabel("冷卻(ms):"))
+        ev_props.addWidget(self.ev_cooldown_spin)
+        ev_props.addWidget(self.ev_keep_chk)
+        ev_layout.addLayout(ev_props)
+        return ev_group
+
+    def _build_condition_group(self) -> QGroupBox:
+        cond_group = QGroupBox("條件編輯與單鍵重拍")
+        cond_layout = QVBoxLayout(cond_group)
+
+        cond_top = QHBoxLayout()
+        self.cond_combo = QComboBox()
+        self.btn_cond_add = QPushButton("+ 框選新增條件")
+        self.btn_cond_del = QPushButton("🗑 刪除條件")
+        cond_top.addWidget(self.cond_combo, stretch=1)
+        cond_top.addWidget(self.btn_cond_add)
+        cond_top.addWidget(self.btn_cond_del)
+        cond_layout.addLayout(cond_top)
+
+        self.cond_thumb = QLabel("無條件縮圖")
+        self.cond_thumb.setFixedHeight(64)
+        self.cond_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        cond_layout.addWidget(self.cond_thumb)
+
+        cond_ctrl = QHBoxLayout()
+        self.cond_name_edit = QLineEdit()
+        self.cond_name_edit.setPlaceholderText("條件名稱")
+        self.cond_should_combo = QComboBox()
+        self.cond_should_combo.addItems(["出現時觸發", "消失時觸發"])
+        self.threshold_spin = QSpinBox()
+        self.threshold_spin.setRange(0, 100)
+        self.det_type_combo = QComboBox()
+        self.det_type_combo.addItems(["精確位置 (EXACT)", "全螢幕 (WHOLE)", "指定區域 (IN_AREA)"])
+        self.btn_recapture = QPushButton("📷 重拍此條件圖")
+        self.btn_search_area = QPushButton("📐 框選搜尋區域")
+        self.btn_apply_default_area = QPushButton("📌 套用預設區域")
+        for w in (
+            self.cond_name_edit,
+            self.cond_should_combo,
+            QLabel("誤差(%):"),
+            self.threshold_spin,
+            self.det_type_combo,
+            self.btn_recapture,
+            self.btn_search_area,
+            self.btn_apply_default_area,
+        ):
+            cond_ctrl.addWidget(w)
+        cond_layout.addLayout(cond_ctrl)
+        return cond_group
+
+    def _build_action_group(self) -> QGroupBox:
+        act_group = QGroupBox("動作設定")
+        act_layout = QVBoxLayout(act_group)
+
+        act_top = QHBoxLayout()
+        self.act_combo = QComboBox()
+        self.btn_act_add_click = QPushButton("+ 點擊")
+        self.btn_act_add_swipe = QPushButton("+ 滑動")
+        self.btn_act_add_pause = QPushButton("+ 等待")
+        self.btn_act_up = QPushButton("▲")
+        self.btn_act_down = QPushButton("▼")
+        self.btn_act_del = QPushButton("🗑 刪除")
+        act_top.addWidget(self.act_combo, stretch=1)
+        for b in (
+            self.btn_act_add_click,
+            self.btn_act_add_swipe,
+            self.btn_act_add_pause,
+            self.btn_act_up,
+            self.btn_act_down,
+            self.btn_act_del,
+        ):
+            act_top.addWidget(b)
+        act_layout.addLayout(act_top)
+
+        act_ctrl = QHBoxLayout()
+        self.act_click_mode_combo = QComboBox()
+        self.act_click_mode_combo.addItems(["點在條件圖上", "點指定座標"])
+        self.btn_pick_point = QPushButton("🎯 重設點擊座標")
+        self.btn_pick_swipe = QPushButton("✏️ 拖曳畫滑動路徑")
+        self.act_dur_label = QLabel("時長(ms):")
+        self.act_dur_spin = QSpinBox()
+        self.act_dur_spin.setRange(1, 60000)
+        self.act_dur_spin.setSingleStep(50)
+        self.act_info_label = QLabel("")
+        for w in (
+            self.act_click_mode_combo,
+            self.btn_pick_point,
+            self.btn_pick_swipe,
+            self.act_dur_label,
+            self.act_dur_spin,
+            self.act_info_label,
+        ):
+            act_ctrl.addWidget(w)
+        act_ctrl.addStretch()
+        act_layout.addLayout(act_ctrl)
+        return act_group
+
+    def _connect_signals(self) -> None:
+        self.btn_usb_check.clicked.connect(self._on_usb_check)
+        self.btn_connect.clicked.connect(self._on_connect)
+        self.btn_refresh.clicked.connect(self._on_refresh_frame)
+        self.btn_import.clicked.connect(self._on_import_zip)
+        self.btn_save.clicked.connect(self._on_save_zip)
+        self.btn_export.clicked.connect(self._on_export_zip)
+        self.btn_run.clicked.connect(self._on_start)
+        self.btn_stop.clicked.connect(self._on_stop)
+        self.btn_power_save.toggled.connect(self._on_power_save_toggled)
+        self.btn_toggle_preview.clicked.connect(self._on_toggle_preview)
+        self.btn_toggle_panel.clicked.connect(self._on_toggle_right_panel)
+
+        self.event_list.currentRowChanged.connect(self._on_event_selected)
+        self.btn_ev_add.clicked.connect(self._on_ev_add)
+        self.btn_ev_dup.clicked.connect(self._on_ev_dup)
+        self.btn_ev_toggle.clicked.connect(self._on_ev_toggle)
+        self.btn_ev_up.clicked.connect(lambda: self._on_ev_move(-1))
+        self.btn_ev_down.clicked.connect(lambda: self._on_ev_move(1))
+        self.btn_ev_del.clicked.connect(self._on_ev_del)
+        self.ev_name_edit.textEdited.connect(self._on_ev_props_changed)
+        self.ev_op_combo.currentIndexChanged.connect(self._on_ev_props_changed)
+        self.ev_cooldown_spin.valueChanged.connect(self._on_ev_props_changed)
+        self.ev_keep_chk.toggled.connect(self._on_ev_props_changed)
+
+        self.cond_combo.currentIndexChanged.connect(self._on_condition_selected)
+        self.btn_cond_add.clicked.connect(self._on_cond_add_clicked)
+        self.btn_cond_del.clicked.connect(self._on_cond_del_clicked)
+        self.cond_name_edit.textEdited.connect(self._on_cond_props_changed)
+        self.cond_should_combo.currentIndexChanged.connect(self._on_cond_props_changed)
+        self.threshold_spin.valueChanged.connect(self._on_threshold_changed)
+        self.det_type_combo.currentIndexChanged.connect(self._on_det_type_changed)
+        self.btn_recapture.clicked.connect(self._on_recapture_clicked)
+        self.btn_search_area.clicked.connect(self._on_search_area_clicked)
+        self.btn_apply_default_area.clicked.connect(self._on_apply_default_area_clicked)
+
+        self.act_combo.currentIndexChanged.connect(self._on_action_selected)
+        self.btn_act_add_click.clicked.connect(lambda: self._on_act_add("CLICK"))
+        self.btn_act_add_swipe.clicked.connect(lambda: self._on_act_add("SWIPE"))
+        self.btn_act_add_pause.clicked.connect(lambda: self._on_act_add("PAUSE"))
+        self.btn_act_up.clicked.connect(lambda: self._on_act_move(-1))
+        self.btn_act_down.clicked.connect(lambda: self._on_act_move(1))
+        self.btn_act_del.clicked.connect(self._on_act_del)
+        self.act_click_mode_combo.currentIndexChanged.connect(self._on_act_props_changed)
+        self.act_dur_spin.valueChanged.connect(self._on_act_props_changed)
+        self.btn_pick_point.clicked.connect(self._on_pick_point_clicked)
+        self.btn_pick_swipe.clicked.connect(self._on_pick_swipe_clicked)
+
+        self.canvas.roi_selected.connect(self._on_roi_captured)
+        self.canvas.point_picked.connect(self._on_point_captured)
+        self.canvas.swipe_picked.connect(self._on_swipe_captured)
+
+    def _on_power_save_toggled(self, checked: bool) -> None:
+        fps = 12 if checked else 45
+        if isinstance(self._device, WDAClient):
+            self._device.set_stream_fps(fps)
+        self._append_log(
+            f"🔋 已切換為{'省電串流模式 (12 FPS，不影響點擊)' if checked else '流暢預覽模式 (45 FPS)'}"
+        )
+
+    def _on_toggle_preview(self) -> None:
+        """Hide or show the live screen panel so background clicking uses minimal CPU and space."""
+        self._preview_hidden = not self._preview_hidden
+        if self._preview_hidden:
+            self._expanded_height = max(400, self.height())
+            self._preview_timer.stop()
+            self.canvas.setVisible(False)
+            self.left_box.setVisible(False)
+            self.btn_toggle_preview.setText("👁 顯示畫面")
+            if self._panel_collapsed:
+                self.resize(420, 90)
+            else:
+                self.resize(780, self.height())
+        else:
+            self.left_box.setVisible(True)
+            self.canvas.setVisible(True)
+            self.btn_toggle_preview.setText("👁 隱藏畫面")
+            if isinstance(self._device, WDAClient):
+                self._preview_timer.start()
+            if self._panel_collapsed:
+                self.resize(420, self._expanded_height)
+            else:
+                self.resize(self._expanded_width, self.height())
+
+    def _on_toggle_right_panel(self) -> None:
+        """Collapse or expand the right editor panel and allow compact window resizing."""
+        if not self._panel_collapsed:
+            self._panel_collapsed = True
+            self._expanded_width = max(800, self.width())
+            self.right_box.setVisible(False)
+            self.btn_toggle_panel.setText("◨ 展開編輯")
+            for w in (self.mode_combo, self.btn_usb_check, self.btn_refresh, self.btn_import, self.btn_export, self.btn_power_save):
+                w.setVisible(False)
+            if self._preview_hidden:
+                self.resize(420, 90)
+            else:
+                self.resize(420, self.height())
+        else:
+            self._panel_collapsed = False
+            for w in (self.mode_combo, self.btn_usb_check, self.btn_refresh, self.btn_import, self.btn_export, self.btn_power_save):
+                w.setVisible(True)
+            self.right_box.setVisible(True)
+            self.btn_toggle_panel.setText("◧ 收合編輯")
+            self.resize(self._expanded_width, max(self.height(), self._expanded_height if not self._preview_hidden else self.height()))
+
+    def _append_log(self, msg: str) -> None:
+        self.log_view.append(msg)
+
+    def _ensure_scenario(self) -> Scenario:
+        if self._scenario is None:
+            w, h = self._device.screen_size if self._device else (1290, 2796)
+            self._scenario = Scenario(id=1, name="新腳本", version=21, screen_width=w, screen_height=h)
+        return self._scenario
+
+    def _on_usb_check(self) -> None:
+        devices = self._connector.list_devices()
+        if not devices:
+            QMessageBox.information(
+                self,
+                "USB 裝置檢查",
+                "未偵測到 USB 連線的 iPhone。\n請確認已插線、解鎖手機並點擊「信任這台電腦」。",
+            )
+            return
+        lines = []
+        for d in devices:
+            cmds = "\n  ".join(self._connector.build_wda_launch_commands(d))
+            lines.append(f"裝置：{d.name} ({d.product_type}, iOS {d.ios_version})\nUDID：{d.udid}\n啟動指令：\n  {cmds}")
+        QMessageBox.information(self, "已偵測到 iOS 裝置", "\n\n".join(lines))
+
+    def _on_connect(self) -> None:
+        self._preview_timer.stop()
+        if isinstance(self._device, WDAClient):
+            self._device.close()
+
+        if self.mode_combo.currentIndex() == 2:
+            self._device = MockDevice(1179, 2556)
+            self.canvas.set_device_screen_size(1179, 2556)
+            self.status_label.setText("已連線：Mock 裝置 (1179x2556)")
+            self._append_log("已切換為模擬裝置 (1179x2556)")
+            self._on_refresh_frame()
+            self._ensure_scenario_matches_device()
+            return
+
+        mode_idx = self.mode_combo.currentIndex()
+        self.btn_connect.setEnabled(False)
+        self.status_label.setText("正在連線與喚醒 WDA...")
+        self._append_log("正在背景連線並確認 WDA 狀態...")
+
+        def _connect_worker() -> None:
+            try:
+                wifi_dev = None
+                devices = []
+                if mode_idx == 1:
+                    wifi_dev = self._connector.discover_wifi_device()
+                    if not wifi_dev:
+                        self._bridge.connect_done_signal.emit(
+                            None,
+                            "",
+                            "未從 tunneld 偵測到 Wi-Fi 連線的 iPhone。\n請確認手機已解鎖並連上同一個 Wi-Fi。",
+                        )
+                        return
+                    udid, ip = wifi_dev
+                    self._connector.ensure_wifi_wda_running(udid, ip)
+                    base_url = f"http://{ip}:8100"
+                    mjpeg_url = f"http://{ip}:9100"
+                    mode_tag = f"Wi-Fi {ip}"
+                else:
+                    devices = self._connector.list_devices()
+                    if devices:
+                        self._connector.ensure_wda_running(devices[0])
+                    base_url = "http://127.0.0.1:8100"
+                    mjpeg_url = "http://127.0.0.1:9100"
+                    mode_tag = "USB"
+
+                client = WDAClient(base_url=base_url, mjpeg_url=mjpeg_url)
+                try:
+                    client.connect()
+                except Exception as first_exc:  # noqa: BLE001
+                    err_text = str(first_exc)
+                    if any(k in err_text for k in ("Not authorized", "Code=41", "HTTP 500", "HTTP 404")):
+                        self._bridge.info_signal.emit("🔄 授權已失效，正在強制重啟 WDA 重新取得授權...")
+                        if mode_idx == 1 and wifi_dev:
+                            self._connector.ensure_wifi_wda_running(wifi_dev[0], wifi_dev[1], force_restart=True)
+                        elif devices:
+                            self._connector.ensure_wda_running(devices[0], force_restart=True)
+                        client.connect()
+                    else:
+                        raise
+                self._bridge.connect_done_signal.emit(client, mode_tag, "")
+            except Exception as exc:  # noqa: BLE001
+                self._bridge.connect_done_signal.emit(None, "", str(exc))
+
+        threading.Thread(target=_connect_worker, daemon=True).start()
+
+    def _on_connect_finished(self, client: Optional[WDAClient], mode_tag: str, err: str) -> None:
+        self.btn_connect.setEnabled(True)
+        if err or client is None:
+            self.status_label.setText("連線失敗")
+            QMessageBox.warning(self, "WDA 連線失敗", f"無法連線至 WebDriverAgent：\n{err}")
+            return
+        if self.btn_power_save.isChecked():
+            client.set_stream_fps(12)
+        self._device = client
+        w, h = client.screen_size
+        self.canvas.set_device_screen_size(w, h)
+        self.status_label.setText(f"已連線：iPhone {mode_tag} ({w}x{h}, scale={client.scale:.2f}x, MJPEG)")
+        self._append_log(f"WDA 連線成功 ({mode_tag})：{w}x{h}（已啟用 MJPEG 即時串流）")
+        self._on_refresh_frame()
+        if not self._preview_hidden:
+            self._preview_timer.start()
+        self._ensure_scenario_matches_device()
+
+    def _on_preview_tick(self) -> None:
+        if self._preview_hidden or not isinstance(self._device, WDAClient):
+            return
+        with self._device._frame_lock:  # noqa: SLF001
+            ts = self._device._latest_frame_ts  # noqa: SLF001
+            if ts <= self._last_preview_ts or self._device._latest_frame is None:  # noqa: SLF001
+                return
+            frame = self._device._latest_frame.copy()  # noqa: SLF001
+        self._last_preview_ts = ts
+        self.canvas.set_frame(frame)
+
+    def _on_refresh_frame(self) -> None:
+        if not self._device:
+            return
+        try:
+            frame = self._device.screenshot()
+            self.canvas.set_frame(frame)
+        except Exception as exc:  # noqa: BLE001
+            self._append_log(f"[錯誤] 擷取畫面失敗：{exc}")
+
+    def _load_scenario_file(self, path: str, auto: bool = False) -> None:
+        target_size = self._device.screen_size if self._device else None
+        self._scenario = load_klickr_zip(path, target_screen_size=target_size)
+        self._scenario_path = path
+        self._save_last_scenario_path(path)
+        self._populate_events()
+        prefix = "已自動載入上次腳本" if auto else "已匯入腳本"
+        self._append_log(
+            f"{prefix}「{self._scenario.name}」：共 {len(self._scenario.events)} 個事件 "
+            f"({self._scenario.source_screen_width}x{self._scenario.source_screen_height} -> "
+            f"{self._scenario.screen_width}x{self._scenario.screen_height})"
+        )
+
+    def _save_settings(self) -> None:
+        try:
+            self._config_path.parent.mkdir(parents=True, exist_ok=True)
+            payload: dict = {}
+            if self._scenario_path:
+                payload["last_scenario_path"] = self._scenario_path
+            if self._last_search_area is not None:
+                a = self._last_search_area
+                payload["last_search_area"] = [a.left, a.top, a.right, a.bottom]
+            self._config_path.write_text(
+                json.dumps(payload, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
+    def _save_last_scenario_path(self, path: str) -> None:
+        self._scenario_path = path
+        self._save_settings()
+
+    def _auto_load_last_scenario(self) -> None:
+        if not self._config_path.exists():
+            return
+        try:
+            data = json.loads(self._config_path.read_text(encoding="utf-8"))
+            area = data.get("last_search_area")
+            if isinstance(area, list) and len(area) == 4:
+                self._last_search_area = Rect(int(area[0]), int(area[1]), int(area[2]), int(area[3]))
+            last_path = data.get("last_scenario_path")
+            if last_path and Path(last_path).is_file():
+                self._load_scenario_file(last_path, auto=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _ensure_scenario_matches_device(self) -> None:
+        if not self._device or not self._scenario_path or not Path(self._scenario_path).is_file():
+            return
+        dw, dh = self._device.screen_size
+        if self._scenario is None or (self._scenario.screen_width, self._scenario.screen_height) != (dw, dh):
+            self._load_scenario_file(self._scenario_path, auto=True)
+
+    def _on_import_zip(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "選擇 Klick'r 腳本 (.zip)", "", "Zip Files (*.zip)")
+        if not path:
+            return
+        self._load_scenario_file(path, auto=False)
+
+    def _schedule_autosave(self) -> None:
+        if self._scenario and self._scenario_path:
+            self._autosave_timer.start()
+
+    def _perform_autosave(self) -> None:
+        if self._scenario and self._scenario_path:
+            export_klickr_zip(self._scenario, self._scenario_path)
+            self._save_last_scenario_path(self._scenario_path)
+            self.status_label.setText(f"已自動儲存：{Path(self._scenario_path).name}")
+
+    def _on_save_zip(self) -> None:
+        if not self._scenario:
+            return
+        if not self._scenario_path:
+            self._on_export_zip()
+            return
+        export_klickr_zip(self._scenario, self._scenario_path)
+        self._save_last_scenario_path(self._scenario_path)
+        self._append_log(f"已儲存覆寫腳本：{self._scenario_path}")
+
+    def _on_export_zip(self) -> None:
+        if not self._scenario:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "另存 Klick'r 腳本", "scenario.zip", "Zip Files (*.zip)")
+        if not path:
+            return
+        export_klickr_zip(self._scenario, path)
+        self._scenario_path = path
+        self._save_last_scenario_path(path)
+        self._append_log(f"已另存腳本至 {path}")
+
+    def _format_event_label(self, ev: Event) -> str:
+        prefix = "✓" if ev.enabled_on_start else "○(忽略)"
+        return f"[{ev.priority}] {prefix} {ev.name} (條件:{len(ev.conditions)}, 動作:{len(ev.actions)})"
+
+    def _populate_events(self, select_row: int = 0) -> None:
+        self.event_list.blockSignals(True)
+        self.event_list.clear()
+        if self._scenario:
+            for ev in self._scenario.events:
+                self.event_list.addItem(QListWidgetItem(self._format_event_label(ev)))
+        self.event_list.blockSignals(False)
+
+        if self._scenario and self._scenario.events:
+            row = max(0, min(select_row, len(self._scenario.events) - 1))
+            self.event_list.setCurrentRow(row)
+            self._on_event_selected(row)
+        else:
+            self._on_event_selected(-1)
+
+    def _current_event(self) -> Optional[Event]:
+        if not self._scenario:
+            return None
+        row = self.event_list.currentRow()
+        if 0 <= row < len(self._scenario.events):
+            return self._scenario.events[row]
+        return None
+
+    def _on_event_selected(self, row: int) -> None:
+        ev = self._current_event()
+        for w in (self.ev_name_edit, self.ev_op_combo, self.ev_cooldown_spin, self.ev_keep_chk):
+            w.blockSignals(True)
+        if ev:
+            self.ev_name_edit.setText(ev.name)
+            self.ev_op_combo.setCurrentIndex(0 if ev.condition_operator == ConditionOperator.AND else 1)
+            self.ev_cooldown_spin.setValue(ev.detection_cooldown_ms)
+            self.ev_keep_chk.setChecked(ev.keep_detecting)
+        else:
+            self.ev_name_edit.clear()
+        for w in (self.ev_name_edit, self.ev_op_combo, self.ev_cooldown_spin, self.ev_keep_chk):
+            w.blockSignals(False)
+
+        self._refresh_cond_combo()
+        self._refresh_act_combo()
+
+    def _refresh_cond_combo(self, select_idx: int = 0) -> None:
+        self.cond_combo.blockSignals(True)
+        self.cond_combo.clear()
+        ev = self._current_event()
+        if ev:
+            for c in ev.conditions:
+                flag = "" if c.should_be_detected else "[消失]"
+                self.cond_combo.addItem(f"{flag}{c.name} (#{c.id})")
+        self.cond_combo.blockSignals(False)
+        if ev and ev.conditions:
+            idx = max(0, min(select_idx, len(ev.conditions) - 1))
+            self.cond_combo.setCurrentIndex(idx)
+            self._on_condition_selected(idx)
+        else:
+            self._on_condition_selected(-1)
+
+    def _refresh_act_combo(self, select_idx: int = 0) -> None:
+        self.act_combo.blockSignals(True)
+        self.act_combo.clear()
+        ev = self._current_event()
+        if ev:
+            for a in ev.actions:
+                self.act_combo.addItem(f"{a.type}: {a.name} (#{a.id})")
+        self.act_combo.blockSignals(False)
+        if ev and ev.actions:
+            idx = max(0, min(select_idx, len(ev.actions) - 1))
+            self.act_combo.setCurrentIndex(idx)
+            self._on_action_selected(idx)
+        else:
+            self._on_action_selected(-1)
+
+    def _sync_current_event_row(self) -> None:
+        ev = self._current_event()
+        row = self.event_list.currentRow()
+        if ev and row >= 0:
+            item = self.event_list.item(row)
+            if item:
+                item.setText(self._format_event_label(ev))
+
+    def _on_ev_add(self) -> None:
+        sc = self._ensure_scenario()
+        scenario_ops.add_event(sc)
+        self._populate_events(len(sc.events) - 1)
+        self._append_log("已新增事件")
+        self._schedule_autosave()
+
+    def _on_ev_dup(self) -> None:
+        if not self._scenario:
+            return
+        row = self.event_list.currentRow()
+        if scenario_ops.duplicate_event(self._scenario, row):
+            self._populate_events(row + 1)
+            self._append_log("已複製事件")
+            self._schedule_autosave()
+
+    def _on_ev_toggle(self) -> None:
+        ev = self._current_event()
+        if not ev:
+            return
+        ev.enabled_on_start = not ev.enabled_on_start
+        self._sync_current_event_row()
+        state = "啟用" if ev.enabled_on_start else "忽略"
+        self._append_log(f"事件「{ev.name}」已設為：{state}")
+        self._schedule_autosave()
+
+    def _on_ev_move(self, delta: int) -> None:
+        if not self._scenario:
+            return
+        row = self.event_list.currentRow()
+        new_row = scenario_ops.move_event(self._scenario, row, delta)
+        if new_row is not None:
+            self._populate_events(new_row)
+            self._schedule_autosave()
+
+    def _on_ev_del(self) -> None:
+        if not self._scenario:
+            return
+        row = self.event_list.currentRow()
+        if scenario_ops.delete_event(self._scenario, row):
+            self._populate_events(max(0, row - 1))
+            self._append_log("已刪除事件")
+            self._schedule_autosave()
+
+    def _on_ev_props_changed(self) -> None:
+        ev = self._current_event()
+        if not ev:
+            return
+        ev.name = self.ev_name_edit.text().strip() or ev.name
+        ev.condition_operator = (
+            ConditionOperator.AND if self.ev_op_combo.currentIndex() == 0 else ConditionOperator.OR
+        )
+        ev.detection_cooldown_ms = self.ev_cooldown_spin.value()
+        ev.keep_detecting = self.ev_keep_chk.isChecked()
+        self._sync_current_event_row()
+        self._schedule_autosave()
+
+    def _current_condition(self) -> Optional[Condition]:
+        ev = self._current_event()
+        idx = self.cond_combo.currentIndex()
+        if ev and 0 <= idx < len(ev.conditions):
+            return ev.conditions[idx]
+        return None
+
+    def _on_condition_selected(self, idx: int) -> None:
+        cond = self._current_condition()
+        for w in (self.cond_name_edit, self.cond_should_combo, self.threshold_spin, self.det_type_combo):
+            w.blockSignals(True)
+        if not cond:
+            self.cond_thumb.setText("無條件縮圖")
+            self.cond_name_edit.clear()
+            self.canvas.set_search_area_overlay(None)
+        else:
+            self.cond_name_edit.setText(cond.name)
+            self.cond_should_combo.setCurrentIndex(0 if cond.should_be_detected else 1)
+            self.threshold_spin.setValue(cond.threshold)
+            self.det_type_combo.setCurrentIndex(int(cond.detection_type) - 1)
+            if cond.detection_type == DetectionType.IN_AREA and cond.detection_area is not None:
+                self.canvas.set_search_area_overlay(cond.detection_area)
+            else:
+                self.canvas.set_search_area_overlay(None)
+            if cond.image_bytes:
+                pix = QPixmap()
+                pix.loadFromData(cond.image_bytes)
+                self.cond_thumb.setPixmap(pix.scaledToHeight(60, Qt.TransformationMode.SmoothTransformation))
+            else:
+                self.cond_thumb.setText("無圖片資料")
+        for w in (self.cond_name_edit, self.cond_should_combo, self.threshold_spin, self.det_type_combo):
+            w.blockSignals(False)
+
+    def _on_cond_props_changed(self) -> None:
+        cond = self._current_condition()
+        if not cond:
+            return
+        cond.name = self.cond_name_edit.text().strip() or cond.name
+        cond.should_be_detected = self.cond_should_combo.currentIndex() == 0
+        self._refresh_cond_combo(self.cond_combo.currentIndex())
+        self._schedule_autosave()
+
+    def _on_threshold_changed(self, val: int) -> None:
+        cond = self._current_condition()
+        if cond:
+            cond.threshold = val
+            self._schedule_autosave()
+
+    def _on_det_type_changed(self, idx: int) -> None:
+        cond = self._current_condition()
+        if cond and 0 <= idx <= 2:
+            cond.detection_type = DetectionType(idx + 1)
+            if cond.detection_type == DetectionType.IN_AREA:
+                if cond.detection_area is None and self._last_search_area is not None:
+                    a = self._last_search_area
+                    cond.detection_area = Rect(a.left, a.top, a.right, a.bottom)
+                self.canvas.set_search_area_overlay(cond.detection_area)
+            else:
+                self.canvas.set_search_area_overlay(None)
+            self._schedule_autosave()
+
+    def _on_cond_add_clicked(self) -> None:
+        if not self._current_event():
+            return
+        self._pending_roi_mode = "new_cond"
+        self._pending_roi_cond = None
+        self.canvas.set_mode(InteractionMode.SELECT_ROI)
+        self._append_log("請在左側畫面拖曳框選新條件的目標圖片...")
+
+    def _on_cond_del_clicked(self) -> None:
+        ev = self._current_event()
+        idx = self.cond_combo.currentIndex()
+        if ev and scenario_ops.delete_condition(ev, idx):
+            self._refresh_cond_combo(max(0, idx - 1))
+            self._sync_current_event_row()
+            self._append_log("已刪除條件")
+            self._schedule_autosave()
+
+    def _on_recapture_clicked(self) -> None:
+        cond = self._current_condition()
+        if not cond:
+            return
+        self._pending_roi_mode = "recapture"
+        self._pending_roi_cond = cond
+        self.canvas.set_mode(InteractionMode.SELECT_ROI)
+        self._append_log(f"請在左側畫面拖曳框選「{cond.name}」的新條件圖...")
+
+    def _on_search_area_clicked(self) -> None:
+        cond = self._current_condition()
+        if not cond:
+            return
+        self._pending_roi_mode = "search_area"
+        self._pending_roi_cond = cond
+        self.canvas.set_mode(InteractionMode.SELECT_ROI)
+        self._append_log(f"請在左側畫面拖曳框選「{cond.name}」的指定搜尋區域...")
+
+    def _on_apply_default_area_clicked(self) -> None:
+        cond = self._current_condition()
+        if not cond:
+            return
+        a = self._last_search_area
+        rect = Rect(a.left, a.top, a.right, a.bottom)
+        cond.detection_type = DetectionType.IN_AREA
+        cond.detection_area = rect
+        self.det_type_combo.blockSignals(True)
+        self.det_type_combo.setCurrentIndex(int(DetectionType.IN_AREA) - 1)
+        self.det_type_combo.blockSignals(False)
+        self.canvas.set_search_area_overlay(rect)
+        self._append_log(
+            f"已套用預設搜尋區域至「{cond.name}」：({rect.left},{rect.top})-({rect.right},{rect.bottom})"
+        )
+        self._schedule_autosave()
+
+    def _on_roi_captured(self, rect: Rect, png_bytes: bytes) -> None:
+        mode = self._pending_roi_mode
+        cond = self._pending_roi_cond
+        self._pending_roi_mode = None
+        self._pending_roi_cond = None
+
+        if mode == "new_cond":
+            ev = self._current_event()
+            sc = self._ensure_scenario()
+            if not ev:
+                return
+            scenario_ops.add_condition(
+                sc,
+                ev,
+                rect,
+                png_bytes,
+                default_search_area=self._last_search_area,
+            )
+            if self._executor:
+                self._executor.matcher.clear_cache()
+            self._refresh_cond_combo(len(ev.conditions) - 1)
+            self._sync_current_event_row()
+            self._append_log(f"已新增條件 ({rect.left},{rect.top})-({rect.right},{rect.bottom})")
+            self._schedule_autosave()
+            return
+
+        if not cond:
+            return
+
+        if mode == "search_area":
+            cond.detection_type = DetectionType.IN_AREA
+            cond.detection_area = rect
+            self._last_search_area = Rect(rect.left, rect.top, rect.right, rect.bottom)
+            self._save_settings()
+            self.det_type_combo.blockSignals(True)
+            self.det_type_combo.setCurrentIndex(int(DetectionType.IN_AREA) - 1)
+            self.det_type_combo.blockSignals(False)
+            self.canvas.set_search_area_overlay(rect)
+            self._append_log(
+                f"已設定條件「{cond.name}」搜尋區域為 ({rect.left},{rect.top})-({rect.right},{rect.bottom})"
+            )
+            self._schedule_autosave()
+            return
+
+        cond.area = rect
+        cond.image_bytes = png_bytes
+        if self._executor:
+            self._executor.matcher.clear_cache()
+        self._on_condition_selected(self.cond_combo.currentIndex())
+        self._append_log(f"已更新條件「{cond.name}」區域為 ({rect.left},{rect.top})-({rect.right},{rect.bottom})")
+        self._schedule_autosave()
+
+    def _current_action(self) -> Optional[Action]:
+        ev = self._current_event()
+        idx = self.act_combo.currentIndex()
+        if ev and 0 <= idx < len(ev.actions):
+            return ev.actions[idx]
+        return None
+
+    def _on_action_selected(self, idx: int) -> None:
+        act = self._current_action()
+        self.act_click_mode_combo.blockSignals(True)
+        self.act_dur_spin.blockSignals(True)
+        self.canvas.set_swipe_overlay(None)
+        if not act:
+            self.act_info_label.setText("")
+            self.act_click_mode_combo.setVisible(False)
+            self.btn_pick_point.setVisible(False)
+            self.btn_pick_swipe.setVisible(False)
+            self.act_dur_label.setVisible(False)
+            self.act_dur_spin.setVisible(False)
+        elif act.type == "CLICK":
+            self.act_click_mode_combo.setVisible(True)
+            self.btn_pick_point.setVisible(True)
+            self.btn_pick_swipe.setVisible(False)
+            self.act_dur_label.setVisible(True)
+            self.act_dur_spin.setVisible(True)
+            is_cond = act.click_position_type == "ON_DETECTED_CONDITION"
+            self.act_click_mode_combo.setCurrentIndex(0 if is_cond else 1)
+            self.act_dur_spin.setValue(act.press_duration)
+            if not is_cond and act.x is not None and act.y is not None:
+                self.act_info_label.setText(f"({act.x}, {act.y})")
+                self.canvas.set_debug_overlays([], highlight_point=(act.x, act.y))
+            else:
+                self.act_info_label.setText("自動點條件中心")
+        elif act.type == "SWIPE":
+            self.act_click_mode_combo.setVisible(False)
+            self.btn_pick_point.setVisible(False)
+            self.btn_pick_swipe.setVisible(True)
+            self.act_dur_label.setVisible(True)
+            self.act_dur_spin.setVisible(True)
+            self.act_dur_spin.setValue(act.swipe_duration)
+            if None not in (act.from_x, act.from_y, act.to_x, act.to_y):
+                self.act_info_label.setText(f"({act.from_x},{act.from_y})→({act.to_x},{act.to_y})")
+                self.canvas.set_swipe_overlay((act.from_x, act.from_y, act.to_x, act.to_y))  # type: ignore[arg-type]
+        else:  # PAUSE
+            self.act_click_mode_combo.setVisible(False)
+            self.btn_pick_point.setVisible(False)
+            self.btn_pick_swipe.setVisible(False)
+            self.act_dur_label.setVisible(True)
+            self.act_dur_spin.setVisible(True)
+            self.act_dur_spin.setValue(act.pause_duration)
+            self.act_info_label.setText("")
+        self.act_click_mode_combo.blockSignals(False)
+        self.act_dur_spin.blockSignals(False)
+
+    def _on_act_add(self, action_type: str) -> None:
+        ev = self._current_event()
+        if not ev:
+            return
+        sc = self._ensure_scenario()
+        scenario_ops.add_action(sc, ev, action_type)
+        self._refresh_act_combo(len(ev.actions) - 1)
+        self._sync_current_event_row()
+        self._append_log(f"已新增 {action_type} 動作")
+        self._schedule_autosave()
+
+    def _on_act_move(self, delta: int) -> None:
+        ev = self._current_event()
+        idx = self.act_combo.currentIndex()
+        if ev:
+            new_idx = scenario_ops.move_action(ev, idx, delta)
+            if new_idx is not None:
+                self._refresh_act_combo(new_idx)
+                self._schedule_autosave()
+
+    def _on_act_del(self) -> None:
+        ev = self._current_event()
+        idx = self.act_combo.currentIndex()
+        if ev and scenario_ops.delete_action(ev, idx):
+            self._refresh_act_combo(max(0, idx - 1))
+            self._sync_current_event_row()
+            self._append_log("已刪除動作")
+            self._schedule_autosave()
+
+    def _on_act_props_changed(self) -> None:
+        act = self._current_action()
+        if not act:
+            return
+        dur = self.act_dur_spin.value()
+        if act.type == "CLICK":
+            act.press_duration = dur
+            act.click_position_type = (
+                "ON_DETECTED_CONDITION" if self.act_click_mode_combo.currentIndex() == 0 else "USER_SELECTED"
+            )
+            if act.click_position_type == "ON_DETECTED_CONDITION":
+                ev = self._current_event()
+                if ev and ev.conditions and act.click_on_condition_id is None:
+                    act.click_on_condition_id = ev.conditions[0].id
+        elif act.type == "SWIPE":
+            act.swipe_duration = dur
+        else:
+            act.pause_duration = dur
+        self._on_action_selected(self.act_combo.currentIndex())
+        self._schedule_autosave()
+
+    def _on_pick_point_clicked(self) -> None:
+        act = self._current_action()
+        if not act or act.type != "CLICK":
+            return
+        self._pending_pick_action = act
+        self.canvas.set_mode(InteractionMode.PICK_POINT)
+        self._append_log(f"請在左側畫面點擊「{act.name}」的新目標座標...")
+
+    def _on_point_captured(self, x: int, y: int) -> None:
+        act = self._pending_pick_action
+        self._pending_pick_action = None
+        if not act:
+            return
+        act.click_position_type = "USER_SELECTED"
+        act.x = x
+        act.y = y
+        self._on_action_selected(self.act_combo.currentIndex())
+        self._append_log(f"已更新動作「{act.name}」座標為 ({x}, {y})")
+        self._schedule_autosave()
+
+    def _on_pick_swipe_clicked(self) -> None:
+        act = self._current_action()
+        if not act or act.type != "SWIPE":
+            return
+        self._pending_swipe_action = act
+        self.canvas.set_mode(InteractionMode.PICK_SWIPE)
+        self._append_log(f"請在左側畫面拖曳畫出「{act.name}」的滑動路徑...")
+
+    def _on_swipe_captured(self, fx: int, fy: int, tx: int, ty: int) -> None:
+        act = self._pending_swipe_action
+        self._pending_swipe_action = None
+        if not act:
+            return
+        act.from_x, act.from_y, act.to_x, act.to_y = fx, fy, tx, ty
+        self._on_action_selected(self.act_combo.currentIndex())
+        self._append_log(f"已更新滑動路徑：({fx},{fy}) -> ({tx},{ty})")
+        self._schedule_autosave()
+
+    def _on_start(self) -> None:
+        if not self._device or not self._scenario:
+            QMessageBox.warning(self, "無法啟動", "請先連線裝置並匯入腳本。")
+            return
+        if self._exec_thread and self._exec_thread.is_alive():
+            return
+
+        self._executor = ScenarioExecutor(self._scenario, self._device, ExecutorConfig())
+        self._consecutive_errors = 0
+        self.btn_run.setEnabled(False)
+        self.btn_stop.setEnabled(True)
+        self._append_log("開始執行自動化腳本...")
+
+        def _recover() -> bool:
+            if not isinstance(self._device, WDAClient):
+                return False
+            self._bridge.info_signal.emit("🔄 偵測到 WDA 斷線，正在自動喚醒並重新連線...")
+            try:
+                self._device.close()
+                if self.mode_combo.currentIndex() == 1:
+                    wifi_dev = self._connector.discover_wifi_device()
+                    if not wifi_dev:
+                        return False
+                    if not self._connector.ensure_wifi_wda_running(
+                        wifi_dev[0], wifi_dev[1], timeout_s=20.0, force_restart=True
+                    ):
+                        return False
+                else:
+                    devices = self._connector.list_devices()
+                    if not devices:
+                        return False
+                    if not self._connector.ensure_wda_running(
+                        devices[0], timeout_s=20.0, force_restart=True
+                    ):
+                        return False
+                self._device.connect()
+                self._last_preview_ts = 0.0
+                self._bridge.info_signal.emit("✓ WDA 已自動恢復連線，繼續執行腳本！")
+                return True
+            except Exception as exc:  # noqa: BLE001
+                self._bridge.info_signal.emit(f"⚠ 自動重連失敗：{exc}")
+                return False
+
+        def _worker() -> None:
+            assert self._executor is not None
+            try:
+                self._executor.run(
+                    on_step=lambda rep, frm: self._bridge.step_signal.emit(rep, frm),
+                    on_error=lambda exc: self._bridge.error_signal.emit(str(exc)),
+                    on_recover=_recover if isinstance(self._device, WDAClient) else None,
+                )
+            finally:
+                self._bridge.stopped_signal.emit()
+
+        self._exec_thread = threading.Thread(target=_worker, daemon=True)
+        self._exec_thread.start()
+
+    def _on_stop(self) -> None:
+        if self._executor:
+            self._executor.stop()
+
+    def _on_step_report(self, report: StepReport, frame: np.ndarray) -> None:
+        self._consecutive_errors = 0
+        if not self._preview_hidden:
+            if not isinstance(self._device, WDAClient):
+                self.canvas.set_frame(frame)
+            self.canvas.set_debug_overlays(report.match_results)
+        for line in report.logs:
+            self._append_log(line)
+
+    def _on_worker_error(self, err: str) -> None:
+        self._consecutive_errors += 1
+        self._append_log(f"[執行錯誤 {self._consecutive_errors}] {err}")
+
+    def _on_worker_stopped(self) -> None:
+        self.btn_run.setEnabled(True)
+        self.btn_stop.setEnabled(False)
+        self._append_log("自動化腳本已停止。")
+
+    def closeEvent(self, event) -> None:  # noqa: N802, ANN001
+        if self._autosave_timer.isActive():
+            self._autosave_timer.stop()
+            self._perform_autosave()
+        self._preview_timer.stop()
+        self._on_stop()
+        if isinstance(self._device, WDAClient):
+            self._device.close()
+        self._connector.stop_all()
+        super().closeEvent(event)
