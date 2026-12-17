@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 
 
@@ -13,6 +14,9 @@ def main() -> int:
         sys.argv = ["pymobiledevice3", *sys.argv[2:]]
         pmd3_main()
         return 0
+
+    if sys.platform.startswith("linux") and os.environ.get("QT_IM_MODULE") in ("fcitx", "fcitx5"):
+        os.environ["QT_IM_MODULE"] = "ibus"
 
     from pathlib import Path
     from PySide6.QtGui import QIcon
