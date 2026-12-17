@@ -45,6 +45,7 @@ class WDAClient(DeviceDriver):
         self._pixel_size: tuple[int, int] = (0, 0)
 
         self._frame_lock = threading.Lock()
+        self._latest_jpeg: Optional[bytes] = None
         self._latest_frame: Optional[np.ndarray] = None
         self._latest_frame_ts: float = 0.0
         self._mjpeg_connected: bool = False
@@ -132,12 +133,10 @@ class WDAClient(DeviceDriver):
                             last_frame = bytes(buf[s : e + 2])
                             del buf[: e + 2]
                         if last_frame is not None:
-                            arr = np.frombuffer(last_frame, dtype=np.uint8)
-                            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-                            if img is not None:
-                                with self._frame_lock:
-                                    self._latest_frame = img
-                                    self._latest_frame_ts = time.monotonic()
+                            with self._frame_lock:
+                                self._latest_jpeg = last_frame
+                                self._latest_frame = None
+                                self._latest_frame_ts = time.monotonic()
             except requests.RequestException:
                 self._mjpeg_connected = False
                 if not self._mjpeg_stop.is_set():
@@ -195,13 +194,28 @@ class WDAClient(DeviceDriver):
         scale = self._scale if self._scale > 0 else 1.0
         return (int(round(x / scale)), int(round(y / scale)))
 
+    def latest_frame_timestamp(self) -> float:
+        """Return monotonic timestamp of the latest received stream frame."""
+        with self._frame_lock:
+            return self._latest_frame_ts
+
+    def get_latest_frame(self, copy: bool = True) -> Optional[np.ndarray]:
+        """Lazily decode and return the latest MJPEG frame if stream is connected or fresh."""
+        with self._frame_lock:
+            if not (self._mjpeg_connected or (time.monotonic() - self._latest_frame_ts) < 8.0):
+                return None
+            if self._latest_frame is None and self._latest_jpeg is not None:
+                arr = np.frombuffer(self._latest_jpeg, dtype=np.uint8)
+                self._latest_frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if self._latest_frame is None:
+                return None
+            return self._latest_frame.copy() if copy else self._latest_frame
+
     def screenshot(self) -> np.ndarray:
         """Return latest MJPEG frame if stream is connected/fresh, else fallback to HTTP /screenshot."""
-        with self._frame_lock:
-            if self._latest_frame is not None and (
-                self._mjpeg_connected or (time.monotonic() - self._latest_frame_ts) < 8.0
-            ):
-                return self._latest_frame.copy()
+        cached = self.get_latest_frame(copy=True)
+        if cached is not None:
+            return cached
 
         resp = self._request("GET", "/screenshot", timeout=6.0)
         b64_png = resp.get("value")

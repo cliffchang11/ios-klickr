@@ -82,7 +82,7 @@ class MainWindow(QMainWindow):
         self._bridge.connect_done_signal.connect(self._on_connect_finished)
 
         self._preview_timer = QTimer(self)
-        self._preview_timer.setInterval(25)
+        self._preview_timer.setInterval(40)
         self._preview_timer.timeout.connect(self._on_preview_tick)
 
         self._autosave_timer = QTimer(self)
@@ -523,11 +523,12 @@ class MainWindow(QMainWindow):
     def _on_preview_tick(self) -> None:
         if self._preview_hidden or not isinstance(self._device, WDAClient):
             return
-        with self._device._frame_lock:  # noqa: SLF001
-            ts = self._device._latest_frame_ts  # noqa: SLF001
-            if ts <= self._last_preview_ts or self._device._latest_frame is None:  # noqa: SLF001
-                return
-            frame = self._device._latest_frame.copy()  # noqa: SLF001
+        ts = self._device.latest_frame_timestamp()
+        if ts <= self._last_preview_ts:
+            return
+        frame = self._device.get_latest_frame(copy=True)
+        if frame is None:
+            return
         self._last_preview_ts = ts
         self.canvas.set_frame(frame)
 

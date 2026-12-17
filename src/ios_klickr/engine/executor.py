@@ -8,6 +8,7 @@ import threading
 import time
 from typing import Callable, Optional
 
+import cv2
 import numpy as np
 
 from ..device.base import DeviceDriver
@@ -19,7 +20,7 @@ from .matcher import ImageMatcher, MatchResult
 class ExecutorConfig:
     """Runtime configuration for ScenarioExecutor."""
 
-    scan_interval_ms: int = 80
+    scan_interval_ms: int = 160
     jitter_px: int = 4
     jitter_duration_pct: float = 0.12
     exact_margin_px: int = 8
@@ -51,6 +52,7 @@ class ScenarioExecutor:
         self.scenario = scenario
         self.device = device
         self.config = config or ExecutorConfig()
+        cv2.setNumThreads(2)
         self.matcher = ImageMatcher(
             exact_margin_px=self.config.exact_margin_px,
             max_detect_dim=self.config.max_detect_dim,
