@@ -114,6 +114,8 @@ class MainWindow(QMainWindow):
         self.btn_stop.setEnabled(False)
         self.btn_power_save = QPushButton("🔋 省電(12FPS)")
         self.btn_power_save.setCheckable(True)
+        self.btn_remote_ctrl = QPushButton("🖱 滑鼠控手機")
+        self.btn_remote_ctrl.setCheckable(True)
         self.btn_toggle_preview = QPushButton("👁 隱藏畫面")
         self.btn_toggle_panel = QPushButton("◧ 收合編輯")
 
@@ -128,6 +130,7 @@ class MainWindow(QMainWindow):
             self.btn_run,
             self.btn_stop,
             self.btn_power_save,
+            self.btn_remote_ctrl,
             self.btn_toggle_preview,
             self.btn_toggle_panel,
         ):
@@ -318,6 +321,7 @@ class MainWindow(QMainWindow):
         self.btn_run.clicked.connect(self._on_start)
         self.btn_stop.clicked.connect(self._on_stop)
         self.btn_power_save.toggled.connect(self._on_power_save_toggled)
+        self.btn_remote_ctrl.toggled.connect(self._on_remote_ctrl_toggled)
         self.btn_toggle_preview.clicked.connect(self._on_toggle_preview)
         self.btn_toggle_panel.clicked.connect(self._on_toggle_right_panel)
 
@@ -359,6 +363,8 @@ class MainWindow(QMainWindow):
         self.canvas.roi_selected.connect(self._on_roi_captured)
         self.canvas.point_picked.connect(self._on_point_captured)
         self.canvas.swipe_picked.connect(self._on_swipe_captured)
+        self.canvas.remote_tap.connect(self._on_remote_tap)
+        self.canvas.remote_swipe.connect(self._on_remote_swipe)
 
     def _on_power_save_toggled(self, checked: bool) -> None:
         fps = 12 if checked else 45
@@ -367,6 +373,33 @@ class MainWindow(QMainWindow):
         self._append_log(
             f"🔋 已切換為{'省電串流模式 (12 FPS，不影響點擊)' if checked else '流暢預覽模式 (45 FPS)'}"
         )
+
+    def _on_remote_ctrl_toggled(self, checked: bool) -> None:
+        self.canvas.set_remote_control(checked)
+        self._append_log(
+            f"🖱 滑鼠遠控手機：{'已開啟（左鍵點擊／拖曳滑動手機）' if checked else '已關閉'}"
+        )
+
+    def _on_remote_tap(self, x: int, y: int) -> None:
+        dev = self._device
+        if not dev:
+            return
+        threading.Thread(target=lambda: self._safe_remote_action(lambda: dev.tap(x, y, 60)), daemon=True).start()
+
+    def _on_remote_swipe(self, fx: int, fy: int, tx: int, ty: int, dur: int) -> None:
+        dev = self._device
+        if not dev:
+            return
+        threading.Thread(
+            target=lambda: self._safe_remote_action(lambda: dev.swipe(fx, fy, tx, ty, dur)),
+            daemon=True,
+        ).start()
+
+    def _safe_remote_action(self, fn) -> None:  # noqa: ANN001
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001
+            self._bridge.info_signal.emit(f"⚠ 滑鼠遠控失敗：{exc}")
 
     def _on_toggle_preview(self) -> None:
         """Hide or show the live screen panel so background clicking uses minimal CPU and space."""

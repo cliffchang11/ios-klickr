@@ -107,3 +107,40 @@ def test_screen_canvas_set_frame_and_overlays() -> None:
     assert win.right_box.isHidden() is False
     win.close()
 
+
+def test_screen_canvas_remote_mouse_control() -> None:
+    import time
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtCore import QEvent
+
+    app = _get_app()
+    win = MainWindow()
+    win.mode_combo.setCurrentIndex(2)  # Mock 1179x2556
+    win._on_connect()
+    win.show()
+    app.processEvents()
+
+    win.btn_remote_ctrl.setChecked(True)
+    # Simulate a quick left-click near canvas center
+    rect = win.canvas.rect()
+    center = QPointF(rect.width() / 2.0, rect.height() / 2.0)
+    press = QMouseEvent(QEvent.Type.MouseButtonPress, center, center, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    rel = QMouseEvent(QEvent.Type.MouseButtonRelease, center, center, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+    win.canvas.mousePressEvent(press)
+    win.canvas.mouseReleaseEvent(rel)
+
+    # Simulate a drag swipe
+    p2 = QPointF(rect.width() / 2.0, rect.height() / 4.0)
+    press2 = QMouseEvent(QEvent.Type.MouseButtonPress, center, center, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    rel2 = QMouseEvent(QEvent.Type.MouseButtonRelease, p2, p2, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+    win.canvas.mousePressEvent(press2)
+    win.canvas.mouseReleaseEvent(rel2)
+
+    app.processEvents()
+    time.sleep(0.15)
+    assert len(win._device.actions) == 2
+    assert win._device.actions[0].kind == "tap"
+    assert win._device.actions[1].kind == "swipe"
+    win.close()
+

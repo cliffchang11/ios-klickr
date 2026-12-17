@@ -30,6 +30,8 @@ class ScreenCanvas(QWidget):
     roi_selected = Signal(object, bytes)       # (Rect, png_bytes)
     point_picked = Signal(int, int)            # (x, y)
     swipe_picked = Signal(int, int, int, int)  # (from_x, from_y, to_x, to_y)
+    remote_tap = Signal(int, int)              # (x, y)
+    remote_swipe = Signal(int, int, int, int, int)  # (fx, fy, tx, ty, duration_ms)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -45,6 +47,18 @@ class ScreenCanvas(QWidget):
         self._search_area: Optional[Rect] = None
         self._swipe_line: Optional[tuple[int, int, int, int]] = None
         self._device_size: Optional[tuple[int, int]] = None
+        self._remote_control: bool = False
+        self._remote_press: Optional[QPoint] = None
+        self._remote_curr: Optional[QPoint] = None
+
+    def set_remote_control(self, enabled: bool) -> None:
+        """Enable or disable direct mouse tap/swipe forwarding in VIEW mode."""
+        self._remote_control = enabled
+        self._remote_press = None
+        self._remote_curr = None
+        if self._mode == InteractionMode.VIEW:
+            self.setCursor(Qt.CursorShape.PointingHandCursor if enabled else Qt.CursorShape.ArrowCursor)
+        self.update()
 
     def set_device_screen_size(self, width: int, height: int) -> None:
         """Lock coordinate mapping to device physical pixel dimensions."""
@@ -56,7 +70,9 @@ class ScreenCanvas(QWidget):
         self._drag_start = None
         self._drag_end = None
         if mode == InteractionMode.VIEW:
-            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self.setCursor(
+                Qt.CursorShape.PointingHandCursor if self._remote_control else Qt.CursorShape.ArrowCursor
+            )
         else:
             self.setCursor(Qt.CursorShape.CrossCursor)
         self.update()
@@ -183,6 +199,9 @@ class ScreenCanvas(QWidget):
         elif self._mode == InteractionMode.PICK_SWIPE and self._drag_start and self._drag_end:
             painter.setPen(QPen(QColor(0, 230, 255), 3, Qt.PenStyle.DashLine))
             painter.drawLine(self._drag_start, self._drag_end)
+        elif self._mode == InteractionMode.VIEW and self._remote_control and self._remote_press and self._remote_curr:
+            painter.setPen(QPen(QColor(80, 255, 160), 2, Qt.PenStyle.DotLine))
+            painter.drawLine(self._remote_press, self._remote_curr)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if event.button() != Qt.MouseButton.LeftButton or self._frame_bgr is None:
@@ -197,18 +216,43 @@ class ScreenCanvas(QWidget):
             self._drag_start = pt
             self._drag_end = pt
             self.update()
+        elif self._mode == InteractionMode.VIEW and self._remote_control:
+            self._remote_press = pt
+            self._remote_curr = pt
+            self.update()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if self._mode in (InteractionMode.SELECT_ROI, InteractionMode.PICK_SWIPE) and self._drag_start is not None:
             self._drag_end = event.position().toPoint()
             self.update()
+        elif self._mode == InteractionMode.VIEW and self._remote_control and self._remote_press is not None:
+            self._remote_curr = event.position().toPoint()
+            self.update()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() != Qt.MouseButton.LeftButton or self._frame_bgr is None:
+            return
+
+        if self._mode == InteractionMode.VIEW and self._remote_control and self._remote_press is not None:
+            start_pt = self._remote_press
+            end_pt = event.position().toPoint()
+            self._remote_press = None
+            self._remote_curr = None
+            self.update()
+            p1 = self._widget_to_pixel(start_pt)
+            p2 = self._widget_to_pixel(end_pt)
+            if not p1 or not p2:
+                return
+            dist = abs(end_pt.x() - start_pt.x()) + abs(end_pt.y() - start_pt.y())
+            if dist < 8:
+                self.remote_tap.emit(p1[0], p1[1])
+            else:
+                self.remote_swipe.emit(p1[0], p1[1], p2[0], p2[1], 260)
+            return
+
         if (
-            event.button() != Qt.MouseButton.LeftButton
-            or self._mode not in (InteractionMode.SELECT_ROI, InteractionMode.PICK_SWIPE)
+            self._mode not in (InteractionMode.SELECT_ROI, InteractionMode.PICK_SWIPE)
             or self._drag_start is None
-            or self._frame_bgr is None
         ):
             return
 
