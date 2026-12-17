@@ -174,3 +174,25 @@ def test_build_pmd3_cmd_handles_frozen_and_normal_modes(monkeypatch) -> None:
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     assert build_pmd3_cmd("remote", "tunneld") == [sys.executable, "--pmd3", "remote", "tunneld"]
 
+
+def test_wda_client_force_refresh_bypasses_stale_cache() -> None:
+    import time
+
+    http = _FakeHTTPSession(width_px=600, height_px=800, scale=2)
+    client = WDAClient(session=http)  # type: ignore[arg-type]
+    client.connect()
+    # Pretend MJPEG is connected with an old dummy frame
+    with client._frame_lock:
+        client._mjpeg_connected = True
+        client._latest_frame = np.zeros((800, 600, 3), dtype=np.uint8)
+        client._latest_frame[0, 0] = [123, 45, 67]
+        client._latest_frame_ts = time.monotonic() - 5.0
+
+    # Regular screenshot uses cached frame
+    cached = client.screenshot()
+    assert tuple(cached[0, 0]) == (123, 45, 67)
+
+    # force_refresh hits /screenshot and updates cache with fresh frame (zeros)
+    fresh = client.force_refresh()
+    assert tuple(fresh[0, 0]) == (0, 0, 0)
+

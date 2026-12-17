@@ -49,6 +49,7 @@ class _WorkerBridge(QObject):
     error_signal = Signal(str)
     stopped_signal = Signal()
     connect_done_signal = Signal(object, str, str)  # (WDAClient or None, mode_tag, err_msg)
+    refresh_done_signal = Signal(object, str)       # (np.ndarray or None, err_msg)
 
 
 class MainWindow(QMainWindow):
@@ -80,6 +81,7 @@ class MainWindow(QMainWindow):
         self._bridge.error_signal.connect(self._on_worker_error)
         self._bridge.stopped_signal.connect(self._on_worker_stopped)
         self._bridge.connect_done_signal.connect(self._on_connect_finished)
+        self._bridge.refresh_done_signal.connect(self._on_refresh_finished)
 
         self._preview_timer = QTimer(self)
         self._preview_timer.setInterval(40)
@@ -568,11 +570,35 @@ class MainWindow(QMainWindow):
     def _on_refresh_frame(self) -> None:
         if not self._device:
             return
-        try:
-            frame = self._device.screenshot()
-            self.canvas.set_frame(frame)
-        except Exception as exc:  # noqa: BLE001
-            self._append_log(f"[錯誤] 擷取畫面失敗：{exc}")
+        if not isinstance(self._device, WDAClient):
+            try:
+                frame = self._device.screenshot()
+                self.canvas.set_frame(frame)
+            except Exception as exc:  # noqa: BLE001
+                self._append_log(f"[錯誤] 擷取畫面失敗：{exc}")
+            return
+
+        dev = self._device
+        self.btn_refresh.setEnabled(False)
+
+        def _refresh_worker() -> None:
+            try:
+                frame = dev.force_refresh()
+                self._bridge.refresh_done_signal.emit(frame, "")
+            except Exception as exc:  # noqa: BLE001
+                self._bridge.refresh_done_signal.emit(None, str(exc))
+
+        threading.Thread(target=_refresh_worker, daemon=True).start()
+
+    def _on_refresh_finished(self, frame: Optional[np.ndarray], err: str) -> None:
+        self.btn_refresh.setEnabled(True)
+        if err or frame is None:
+            self._append_log(f"[錯誤] 刷新畫面失敗：{err}")
+            return
+        self._last_preview_ts = (
+            self._device.latest_frame_timestamp() if isinstance(self._device, WDAClient) else 0.0
+        )
+        self.canvas.set_frame(frame)
 
     def _load_scenario_file(self, path: str, auto: bool = False) -> None:
         target_size = self._device.screen_size if self._device else None

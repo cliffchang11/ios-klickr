@@ -211,12 +211,7 @@ class WDAClient(DeviceDriver):
                 return None
             return self._latest_frame.copy() if copy else self._latest_frame
 
-    def screenshot(self) -> np.ndarray:
-        """Return latest MJPEG frame if stream is connected/fresh, else fallback to HTTP /screenshot."""
-        cached = self.get_latest_frame(copy=True)
-        if cached is not None:
-            return cached
-
+    def _fetch_png_screenshot(self) -> np.ndarray:
         resp = self._request("GET", "/screenshot", timeout=6.0)
         b64_png = resp.get("value")
         if not b64_png:
@@ -228,6 +223,26 @@ class WDAClient(DeviceDriver):
             raise WDAError("Failed to decode PNG screenshot from WDA")
         self._pixel_size = (img.shape[1], img.shape[0])
         return img
+
+    def screenshot(self) -> np.ndarray:
+        """Return latest MJPEG frame if stream is connected/fresh, else fallback to HTTP /screenshot."""
+        cached = self.get_latest_frame(copy=True)
+        if cached is not None:
+            return cached
+        return self._fetch_png_screenshot()
+
+    def force_refresh(self) -> np.ndarray:
+        """Bypass MJPEG cache, fetch a fresh PNG screenshot, and restart stalled MJPEG stream."""
+        stale = (time.monotonic() - self.latest_frame_timestamp()) > 3.0
+        img = self._fetch_png_screenshot()
+        with self._frame_lock:
+            self._latest_jpeg = None
+            self._latest_frame = img
+            self._latest_frame_ts = time.monotonic()
+        if self._enable_mjpeg and stale:
+            self.stop_mjpeg_stream()
+            self.start_mjpeg_stream()
+        return img.copy()
 
     def tap(self, x: int, y: int, duration_ms: int = 50) -> None:
         """Perform a W3C touch tap at physical pixel coordinates (x, y)."""
