@@ -30,7 +30,7 @@ class MockDevice(DeviceDriver):
         self._frames: list[np.ndarray] = [np.zeros((height, width, 3), dtype=np.uint8)]
         self._cursor = 0
         self.actions: list[RecordedAction] = []
-        self._active_bundle_id: Optional[str] = "com.nianticlabs.monsterhunternow"
+        self._active_bundle_id: Optional[str] = "com.nianticlabs.monsterhunter"
 
     @property
     def screen_size(self) -> tuple[int, int]:

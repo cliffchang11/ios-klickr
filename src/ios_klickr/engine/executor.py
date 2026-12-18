@@ -16,6 +16,9 @@ from ..models import Action, ConditionOperator, Event, Scenario
 from .matcher import ImageMatcher, MatchResult
 
 
+MHN_BUNDLE_ID = "com.nianticlabs.monsterhunter"
+
+
 @dataclass
 class ExecutorConfig:
     """Runtime configuration for ScenarioExecutor."""
@@ -25,7 +28,7 @@ class ExecutorConfig:
     jitter_duration_pct: float = 0.12
     exact_margin_px: int = 8
     max_detect_dim: int = 960
-    allowed_bundle_id: Optional[str] = "com.nianticlabs.monsterhunternow"
+    allowed_bundle_id: Optional[str] = MHN_BUNDLE_ID
     top_safe_zone_ratio: float = 0.12
 
 

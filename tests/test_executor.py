@@ -389,7 +389,7 @@ def test_executor_mhn_guard_pauses_and_resumes_and_blocks_top_safe_zone() -> Non
         config=ExecutorConfig(
             jitter_px=0,
             jitter_duration_pct=0.0,
-            allowed_bundle_id="com.nianticlabs.monsterhunternow",
+            allowed_bundle_id="com.nianticlabs.monsterhunter",
             top_safe_zone_ratio=0.12,
         ),
     )
@@ -407,7 +407,7 @@ def test_executor_mhn_guard_pauses_and_resumes_and_blocks_top_safe_zone() -> Non
     assert any("無法確認前景 App" in msg for msg in rep2.logs)
 
     # 3. Switch back to MHN -> resumes, SafeClick executes (1 tap), TopBannerClick blocked by top safe zone
-    dev.set_active_app("com.nianticlabs.monsterhunternow")
+    dev.set_active_app("com.nianticlabs.monsterhunter")
     ev_safe.keep_detecting = True
     rep3 = ex.step()
     assert any("恢復自動執行" in msg for msg in rep3.logs)

@@ -146,7 +146,7 @@ def test_screen_canvas_remote_mouse_control() -> None:
     # Verify MHN guard is enabled by default and manual mouse control works regardless of active app
     assert win.btn_mhn_guard.isChecked()
     cfg_on = win._build_executor_config()
-    assert cfg_on.allowed_bundle_id == "com.nianticlabs.monsterhunternow"
+    assert cfg_on.allowed_bundle_id == "com.nianticlabs.monsterhunter"
     assert cfg_on.top_safe_zone_ratio == 0.12
 
     win.btn_mhn_guard.setChecked(False)

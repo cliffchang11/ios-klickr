@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 from ..device.base import DeviceDriver
 from ..device.ios_connector import IOSConnector
 from ..device.wda_client import WDAClient
-from ..engine.executor import ExecutorConfig, ScenarioExecutor, StepReport
+from ..engine.executor import ExecutorConfig, MHN_BUNDLE_ID, ScenarioExecutor, StepReport
 from ..engine.mock_device import MockDevice
 from ..models import Action, Condition, ConditionOperator, DetectionType, Event, Rect, Scenario
 from ..script_loader import export_klickr_zip, load_klickr_zip
@@ -1147,7 +1147,7 @@ class MainWindow(QMainWindow):
     def _build_executor_config(self) -> ExecutorConfig:
         if self.btn_mhn_guard.isChecked():
             return ExecutorConfig(
-                allowed_bundle_id="com.nianticlabs.monsterhunternow",
+                allowed_bundle_id=MHN_BUNDLE_ID,
                 top_safe_zone_ratio=0.12,
             )
         return ExecutorConfig(allowed_bundle_id=None, top_safe_zone_ratio=0.0)
@@ -1155,7 +1155,7 @@ class MainWindow(QMainWindow):
     def _on_mhn_guard_toggled(self, checked: bool) -> None:
         if self._executor is not None:
             self._executor.config.allowed_bundle_id = (
-                "com.nianticlabs.monsterhunternow" if checked else None
+                MHN_BUNDLE_ID if checked else None
             )
             self._executor.config.top_safe_zone_ratio = 0.12 if checked else 0.0
         state_msg = (
