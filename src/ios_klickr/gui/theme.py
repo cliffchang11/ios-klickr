@@ -291,3 +291,4 @@ class FlowLayout(QLayout):
             line_height = max(line_height, hint.height())
 
         return y + line_height - rect.y() + m.bottom()
+
