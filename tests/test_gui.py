@@ -155,3 +155,27 @@ def test_screen_canvas_remote_mouse_control() -> None:
     assert cfg_off.top_safe_zone_ratio == 0.0
     win.close()
 
+
+def test_main_window_rwd_splitter_and_dark_orange_theme() -> None:
+    from PySide6.QtCore import Qt
+
+    app = _get_app()
+    win = MainWindow()
+    assert "#F97316" in win.styleSheet()
+    win.show()
+    app.processEvents()
+
+    win.resize(1280, 840)
+    app.processEvents()
+    assert win.splitter.orientation() == Qt.Orientation.Horizontal
+
+    win.resize(760, 800)
+    app.processEvents()
+    assert win.splitter.orientation() == Qt.Orientation.Vertical
+
+    win.resize(1100, 800)
+    app.processEvents()
+    assert win.splitter.orientation() == Qt.Orientation.Horizontal
+    win.close()
+
+

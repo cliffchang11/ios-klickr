@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QSplitter,
     QTextEdit,
@@ -40,6 +41,7 @@ from ..models import Action, Condition, ConditionOperator, DetectionType, Event,
 from ..script_loader import export_klickr_zip, load_klickr_zip
 from . import scenario_ops
 from .screen_canvas import InteractionMode, ScreenCanvas
+from .theme import APP_STYLESHEET, FlowLayout
 
 
 class _WorkerBridge(QObject):
@@ -99,22 +101,28 @@ class MainWindow(QMainWindow):
         self._auto_load_last_scenario()
 
     def _build_ui(self) -> None:
+        self.setStyleSheet(APP_STYLESHEET)
         root = QWidget()
         self.setCentralWidget(root)
         main_layout = QVBoxLayout(root)
+        main_layout.setContentsMargins(10, 10, 10, 10)
+        main_layout.setSpacing(8)
 
-        # Top toolbar
-        toolbar = QHBoxLayout()
+        # Top responsive toolbar (wraps cleanly on narrow windows)
+        toolbar = FlowLayout(margin=0, h_spacing=6, v_spacing=6)
         self.mode_combo = QComboBox()
         self.mode_combo.addItems(["iPhone (USB WDA)", "iPhone (Wi-Fi WDA)", "模擬裝置 (Mock 1179x2556)"])
         self.btn_usb_check = QPushButton("檢查 USB / WDA")
         self.btn_connect = QPushButton("連線裝置")
+        self.btn_connect.setObjectName("primaryBtn")
         self.btn_refresh = QPushButton("刷新畫面")
         self.btn_import = QPushButton("匯入 Klick'r (.zip)")
         self.btn_save = QPushButton("💾 儲存(覆寫)")
         self.btn_export = QPushButton("另存 (.zip)")
         self.btn_run = QPushButton("▶ 開始執行")
+        self.btn_run.setObjectName("runBtn")
         self.btn_stop = QPushButton("■ 停止")
+        self.btn_stop.setObjectName("stopBtn")
         self.btn_stop.setEnabled(False)
         self.btn_power_save = QPushButton("🔋 省電(12FPS)")
         self.btn_power_save.setCheckable(True)
@@ -144,7 +152,6 @@ class MainWindow(QMainWindow):
             self.btn_toggle_panel,
         ):
             toolbar.addWidget(w)
-        toolbar.addStretch()
         main_layout.addLayout(toolbar)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -152,18 +159,24 @@ class MainWindow(QMainWindow):
 
         # Left screen mirror
         self.left_box = QWidget()
+        self.left_box.setMinimumWidth(0)
         left_layout = QVBoxLayout(self.left_box)
         left_layout.setContentsMargins(2, 2, 2, 2)
+        left_layout.setSpacing(6)
         self.canvas = ScreenCanvas()
         self.status_label = QLabel("尚未連線")
+        self.status_label.setObjectName("statusBarLabel")
+        self.status_label.setWordWrap(True)
         left_layout.addWidget(self.canvas, stretch=1)
         left_layout.addWidget(self.status_label)
         self.splitter.addWidget(self.left_box)
 
-        # Right editor & logs
+        # Right editor & logs wrapped in QScrollArea for RWD
         self.right_box = QWidget()
+        self.right_box.setMinimumWidth(0)
         right_layout = QVBoxLayout(self.right_box)
-        right_layout.setContentsMargins(2, 2, 2, 2)
+        right_layout.setContentsMargins(4, 2, 4, 2)
+        right_layout.setSpacing(8)
 
         right_layout.addWidget(self._build_event_group(), stretch=2)
         right_layout.addWidget(self._build_condition_group())
@@ -173,11 +186,16 @@ class MainWindow(QMainWindow):
         log_layout = QVBoxLayout(log_group)
         self.log_view = QTextEdit()
         self.log_view.setReadOnly(True)
+        self.log_view.setMinimumHeight(90)
         log_layout.addWidget(self.log_view)
         right_layout.addWidget(log_group, stretch=1)
 
-        self.splitter.addWidget(self.right_box)
-        self.splitter.setSizes([500, 780])
+        self.right_scroll = QScrollArea()
+        self.right_scroll.setWidgetResizable(True)
+        self.right_scroll.setMinimumWidth(0)
+        self.right_scroll.setWidget(self.right_box)
+        self.splitter.addWidget(self.right_scroll)
+        self.splitter.setSizes([480, 800])
         self._expanded_width = 1280
         self._expanded_height = 840
         self._panel_collapsed = False
@@ -190,13 +208,14 @@ class MainWindow(QMainWindow):
         ev_group = QGroupBox("事件列表（依優先順序由上而下）")
         ev_layout = QVBoxLayout(ev_group)
 
-        ev_btns = QHBoxLayout()
+        ev_btns = FlowLayout(margin=0, h_spacing=6, v_spacing=6)
         self.btn_ev_add = QPushButton("+ 新增")
         self.btn_ev_dup = QPushButton("複製")
         self.btn_ev_toggle = QPushButton("✓/○ 忽略切換")
         self.btn_ev_up = QPushButton("▲")
         self.btn_ev_down = QPushButton("▼")
         self.btn_ev_del = QPushButton("🗑 刪除")
+        self.btn_ev_del.setObjectName("dangerBtn")
         for b in (
             self.btn_ev_add,
             self.btn_ev_dup,
@@ -206,22 +225,22 @@ class MainWindow(QMainWindow):
             self.btn_ev_del,
         ):
             ev_btns.addWidget(b)
-        ev_btns.addStretch()
         ev_layout.addLayout(ev_btns)
 
         self.event_list = QListWidget()
         ev_layout.addWidget(self.event_list)
 
-        ev_props = QHBoxLayout()
+        ev_props = FlowLayout(margin=0, h_spacing=6, v_spacing=6)
         ev_props.addWidget(QLabel("名稱:"))
         self.ev_name_edit = QLineEdit()
+        self.ev_name_edit.setMinimumWidth(140)
         self.ev_op_combo = QComboBox()
         self.ev_op_combo.addItems(["全部條件 (AND)", "任一條件 (OR)"])
         self.ev_cooldown_spin = QSpinBox()
         self.ev_cooldown_spin.setRange(0, 600000)
         self.ev_cooldown_spin.setSingleStep(100)
         self.ev_keep_chk = QCheckBox("觸發後繼續偵測")
-        ev_props.addWidget(self.ev_name_edit, stretch=1)
+        ev_props.addWidget(self.ev_name_edit)
         ev_props.addWidget(self.ev_op_combo)
         ev_props.addWidget(QLabel("冷卻(ms):"))
         ev_props.addWidget(self.ev_cooldown_spin)
@@ -237,6 +256,7 @@ class MainWindow(QMainWindow):
         self.cond_combo = QComboBox()
         self.btn_cond_add = QPushButton("+ 框選新增條件")
         self.btn_cond_del = QPushButton("🗑 刪除條件")
+        self.btn_cond_del.setObjectName("dangerBtn")
         cond_top.addWidget(self.cond_combo, stretch=1)
         cond_top.addWidget(self.btn_cond_add)
         cond_top.addWidget(self.btn_cond_del)
@@ -247,8 +267,9 @@ class MainWindow(QMainWindow):
         self.cond_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
         cond_layout.addWidget(self.cond_thumb)
 
-        cond_ctrl = QHBoxLayout()
+        cond_ctrl = FlowLayout(margin=0, h_spacing=6, v_spacing=6)
         self.cond_name_edit = QLineEdit()
+        self.cond_name_edit.setMinimumWidth(120)
         self.cond_name_edit.setPlaceholderText("條件名稱")
         self.cond_should_combo = QComboBox()
         self.cond_should_combo.addItems(["出現時觸發", "消失時觸發"])
@@ -285,6 +306,7 @@ class MainWindow(QMainWindow):
         self.btn_act_up = QPushButton("▲")
         self.btn_act_down = QPushButton("▼")
         self.btn_act_del = QPushButton("🗑 刪除")
+        self.btn_act_del.setObjectName("dangerBtn")
         act_top.addWidget(self.act_combo, stretch=1)
         for b in (
             self.btn_act_add_click,
@@ -297,7 +319,7 @@ class MainWindow(QMainWindow):
             act_top.addWidget(b)
         act_layout.addLayout(act_top)
 
-        act_ctrl = QHBoxLayout()
+        act_ctrl = FlowLayout(margin=0, h_spacing=6, v_spacing=6)
         self.act_click_mode_combo = QComboBox()
         self.act_click_mode_combo.addItems(["點在條件圖上", "點指定座標"])
         self.btn_pick_point = QPushButton("🎯 重設點擊座標")
@@ -316,7 +338,6 @@ class MainWindow(QMainWindow):
             self.act_info_label,
         ):
             act_ctrl.addWidget(w)
-        act_ctrl.addStretch()
         act_layout.addLayout(act_ctrl)
         return act_group
 
@@ -436,11 +457,23 @@ class MainWindow(QMainWindow):
             else:
                 self.resize(self._expanded_width, self.height())
 
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        if hasattr(self, "splitter") and not self._preview_hidden and not self._panel_collapsed:
+            target = (
+                Qt.Orientation.Vertical
+                if event.size().width() < 900
+                else Qt.Orientation.Horizontal
+            )
+            if self.splitter.orientation() != target:
+                self.splitter.setOrientation(target)
+
     def _on_toggle_right_panel(self) -> None:
         """Collapse or expand the right editor panel and allow compact window resizing."""
         if not self._panel_collapsed:
             self._panel_collapsed = True
             self._expanded_width = max(800, self.width())
+            self.right_scroll.setVisible(False)
             self.right_box.setVisible(False)
             self.btn_toggle_panel.setText("◨ 展開編輯")
             for w in (self.mode_combo, self.btn_usb_check, self.btn_refresh, self.btn_import, self.btn_export, self.btn_power_save):
@@ -453,6 +486,7 @@ class MainWindow(QMainWindow):
             self._panel_collapsed = False
             for w in (self.mode_combo, self.btn_usb_check, self.btn_refresh, self.btn_import, self.btn_export, self.btn_power_save):
                 w.setVisible(True)
+            self.right_scroll.setVisible(True)
             self.right_box.setVisible(True)
             self.btn_toggle_panel.setText("◧ 收合編輯")
             self.resize(self._expanded_width, max(self.height(), self._expanded_height if not self._preview_hidden else self.height()))
