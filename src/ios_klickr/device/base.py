@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import Optional
 import numpy as np
 
 
@@ -32,4 +33,8 @@ class DeviceDriver(ABC):
         duration_ms: int = 300,
     ) -> None:
         """Swipe from (from_x, from_y) to (to_x, to_y) over duration_ms."""
+
+    def active_app_bundle_id(self) -> Optional[str]:
+        """Return the foreground app bundle ID if supported, else None."""
+        return None
 

@@ -142,5 +142,16 @@ def test_screen_canvas_remote_mouse_control() -> None:
     assert len(win._device.actions) == 2
     assert win._device.actions[0].kind == "tap"
     assert win._device.actions[1].kind == "swipe"
+
+    # Verify MHN guard is enabled by default and manual mouse control works regardless of active app
+    assert win.btn_mhn_guard.isChecked()
+    cfg_on = win._build_executor_config()
+    assert cfg_on.allowed_bundle_id == "com.nianticlabs.monsterhunternow"
+    assert cfg_on.top_safe_zone_ratio == 0.12
+
+    win.btn_mhn_guard.setChecked(False)
+    cfg_off = win._build_executor_config()
+    assert cfg_off.allowed_bundle_id is None
+    assert cfg_off.top_safe_zone_ratio == 0.0
     win.close()
 

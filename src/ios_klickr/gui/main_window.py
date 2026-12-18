@@ -118,6 +118,10 @@ class MainWindow(QMainWindow):
         self.btn_power_save.setCheckable(True)
         self.btn_remote_ctrl = QPushButton("🖱 滑鼠控手機")
         self.btn_remote_ctrl.setCheckable(True)
+        self.btn_mhn_guard = QPushButton("🔒 僅限 MHN")
+        self.btn_mhn_guard.setCheckable(True)
+        self.btn_mhn_guard.setChecked(True)
+        self.btn_mhn_guard.setToolTip("只允許在 MHN 前景執行自動點擊，並避開頂部 12% 通知橫幅區（手動滑鼠操作不受限）")
         self.btn_toggle_preview = QPushButton("👁 隱藏畫面")
         self.btn_toggle_panel = QPushButton("◧ 收合編輯")
 
@@ -133,6 +137,7 @@ class MainWindow(QMainWindow):
             self.btn_stop,
             self.btn_power_save,
             self.btn_remote_ctrl,
+            self.btn_mhn_guard,
             self.btn_toggle_preview,
             self.btn_toggle_panel,
         ):
@@ -324,6 +329,7 @@ class MainWindow(QMainWindow):
         self.btn_stop.clicked.connect(self._on_stop)
         self.btn_power_save.toggled.connect(self._on_power_save_toggled)
         self.btn_remote_ctrl.toggled.connect(self._on_remote_ctrl_toggled)
+        self.btn_mhn_guard.toggled.connect(self._on_mhn_guard_toggled)
         self.btn_toggle_preview.clicked.connect(self._on_toggle_preview)
         self.btn_toggle_panel.clicked.connect(self._on_toggle_right_panel)
 
@@ -1138,6 +1144,27 @@ class MainWindow(QMainWindow):
         self._append_log(f"已更新滑動路徑：({fx},{fy}) -> ({tx},{ty})")
         self._schedule_autosave()
 
+    def _build_executor_config(self) -> ExecutorConfig:
+        if self.btn_mhn_guard.isChecked():
+            return ExecutorConfig(
+                allowed_bundle_id="com.nianticlabs.monsterhunternow",
+                top_safe_zone_ratio=0.12,
+            )
+        return ExecutorConfig(allowed_bundle_id=None, top_safe_zone_ratio=0.0)
+
+    def _on_mhn_guard_toggled(self, checked: bool) -> None:
+        if self._executor is not None:
+            self._executor.config.allowed_bundle_id = (
+                "com.nianticlabs.monsterhunternow" if checked else None
+            )
+            self._executor.config.top_safe_zone_ratio = 0.12 if checked else 0.0
+        state_msg = (
+            "已開啟「僅限 MHN + 頂部 12% 通知安全區」防護"
+            if checked
+            else "⚠ 已關閉 MHN 前景與通知安全區防護"
+        )
+        self._append_log(state_msg)
+
     def _on_start(self) -> None:
         if not self._device or not self._scenario:
             QMessageBox.warning(self, "無法啟動", "請先連線裝置並匯入腳本。")
@@ -1145,7 +1172,9 @@ class MainWindow(QMainWindow):
         if self._exec_thread and self._exec_thread.is_alive():
             return
 
-        self._executor = ScenarioExecutor(self._scenario, self._device, ExecutorConfig())
+        self._executor = ScenarioExecutor(
+            self._scenario, self._device, self._build_executor_config()
+        )
         self._consecutive_errors = 0
         self.btn_run.setEnabled(False)
         self.btn_stop.setEnabled(True)

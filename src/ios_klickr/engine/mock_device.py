@@ -30,6 +30,7 @@ class MockDevice(DeviceDriver):
         self._frames: list[np.ndarray] = [np.zeros((height, width, 3), dtype=np.uint8)]
         self._cursor = 0
         self.actions: list[RecordedAction] = []
+        self._active_bundle_id: Optional[str] = "com.nianticlabs.monsterhunternow"
 
     @property
     def screen_size(self) -> tuple[int, int]:
@@ -52,6 +53,13 @@ class MockDevice(DeviceDriver):
         idx = min(self._cursor, len(self._frames) - 1)
         self._cursor += 1
         return self._frames[idx].copy()
+
+    def set_active_app(self, bundle_id: Optional[str]) -> None:
+        """Set the simulated foreground app bundle ID (None simulates unknown/query failure)."""
+        self._active_bundle_id = bundle_id
+
+    def active_app_bundle_id(self) -> Optional[str]:
+        return self._active_bundle_id
 
     def tap(self, x: int, y: int, duration_ms: int = 50) -> None:
         self.actions.append(RecordedAction(kind="tap", x=x, y=y, duration_ms=duration_ms))

@@ -25,6 +25,8 @@ class ExecutorConfig:
     jitter_duration_pct: float = 0.12
     exact_margin_px: int = 8
     max_detect_dim: int = 960
+    allowed_bundle_id: Optional[str] = "com.nianticlabs.monsterhunternow"
+    top_safe_zone_ratio: float = 0.12
 
 
 @dataclass
@@ -65,6 +67,7 @@ class ScenarioExecutor:
         self._enabled_map: dict[int, bool] = {}
         self._last_triggered_at: dict[int, float] = {}
         self._frame_index = 0
+        self._guard_paused_reason: Optional[str] = None
         self.reset_state()
 
     def reset_state(self) -> None:
@@ -72,6 +75,7 @@ class ScenarioExecutor:
         self._enabled_map = {e.id: e.enabled_on_start for e in self.scenario.events}
         self._last_triggered_at.clear()
         self._frame_index = 0
+        self._guard_paused_reason = None
         self.matcher.clear_cache()
 
     def _interruptible_sleep(self, seconds: float) -> None:
@@ -102,6 +106,22 @@ class ScenarioExecutor:
         """Capture one frame (if not provided), evaluate events by priority, and execute matches."""
         self._frame_index += 1
         report = StepReport(frame_index=self._frame_index)
+        if self.config.allowed_bundle_id:
+            active_id = self.device.active_app_bundle_id()
+            if active_id != self.config.allowed_bundle_id:
+                reason = (
+                    "[防護] 無法確認前景 App，已暫停點擊等待切回 MHN"
+                    if not active_id
+                    else f"[防護] 目前前景為 {active_id}（非 MHN），已暫停點擊等待切回"
+                )
+                if self._guard_paused_reason != reason:
+                    self._guard_paused_reason = reason
+                    report.logs.append(reason)
+                return report
+            if self._guard_paused_reason is not None:
+                self._guard_paused_reason = None
+                report.logs.append("[防護] 已切回 MHN，恢復自動執行")
+
         img = frame if frame is not None else self.device.screenshot()
         orig_size = self.device.screen_size
         prepared = self.matcher.prepare_frame(
@@ -127,7 +147,7 @@ class ScenarioExecutor:
             self._last_triggered_at[ev.id] = now_ms
             report.triggered_events.append(ev.name)
             report.logs.append(f"[觸發] 事件「{ev.name}」(id={ev.id})")
-            self._execute_actions(ev, results)
+            self._execute_actions(ev, results, report)
 
             if not ev.keep_detecting:
                 break
@@ -166,22 +186,40 @@ class ScenarioExecutor:
         )
         return (results, fired)
 
-    def _execute_actions(self, ev: Event, results: list[MatchResult]) -> None:
+    def _in_top_safe_zone(self, y: int) -> bool:
+        ratio = self.config.top_safe_zone_ratio
+        if ratio <= 0:
+            return False
+        _, h = self.device.screen_size
+        if h <= 0:
+            return False
+        return y < int(round(h * ratio))
+
+    def _execute_actions(
+        self, ev: Event, results: list[MatchResult], report: Optional[StepReport] = None
+    ) -> None:
         result_by_cond = {r.condition_id: r for r in results}
         for act in ev.actions:
             if self._stop_event.is_set():
                 break
-            self._execute_single_action(act, result_by_cond)
+            self._execute_single_action(act, result_by_cond, report)
             self._apply_event_toggles(act)
 
     def _execute_single_action(
-        self, act: Action, result_by_cond: dict[int, MatchResult]
+        self,
+        act: Action,
+        result_by_cond: dict[int, MatchResult],
+        report: Optional[StepReport] = None,
     ) -> None:
         if act.type == "CLICK":
             target = self._resolve_click_target(act, result_by_cond)
             if target is None:
                 return
             tx, ty = self._jitter_point(*target)
+            if self._in_top_safe_zone(ty):
+                if report is not None:
+                    report.logs.append(f"[防護] 略過頂部通知安全區點擊 ({tx}, {ty})")
+                return
             dur = self._jitter_ms(act.press_duration)
             self.device.tap(tx, ty, duration_ms=dur)
         elif act.type == "SWIPE":
@@ -189,6 +227,12 @@ class ScenarioExecutor:
                 return
             fx, fy = self._jitter_point(act.from_x, act.from_y)  # type: ignore[arg-type]
             tx, ty = self._jitter_point(act.to_x, act.to_y)  # type: ignore[arg-type]
+            if self._in_top_safe_zone(fy):
+                if report is not None:
+                    report.logs.append(
+                        f"[防護] 略過頂部通知安全區滑動 ({fx}, {fy}) -> ({tx}, {ty})"
+                    )
+                return
             dur = self._jitter_ms(act.swipe_duration)
             self.device.swipe(fx, fy, tx, ty, duration_ms=dur)
         elif act.type == "PAUSE":

@@ -239,7 +239,7 @@ def test_real_zip_script_simulation_on_iphone_frame(tmp_path: Path) -> None:
     executor = ScenarioExecutor(
         sc,
         dev,
-        config=ExecutorConfig(jitter_px=0, jitter_duration_pct=0.0),
+        config=ExecutorConfig(jitter_px=0, jitter_duration_pct=0.0, top_safe_zone_ratio=0.0),
         sleep_fn=lambda _: None,
     )
     executor.run(max_steps=1)
@@ -301,4 +301,119 @@ def test_executor_recovers_immediately_on_code_41() -> None:
     executor.run(max_steps=1, on_step=lambda rep, _: steps_ok.append(rep.frame_index), on_error=lambda _: None, on_recover=recover)
     assert calls["recovered"] == 1
     assert len(steps_ok) == 1
+
+
+def test_executor_mhn_guard_pauses_and_resumes_and_blocks_top_safe_zone() -> None:
+    patch = np.zeros((40, 40, 3), dtype=np.uint8)
+    cv2.rectangle(patch, (4, 4), (36, 36), (15, 220, 95), -1)
+    frame = np.zeros((1000, 500, 3), dtype=np.uint8)
+    # Place target patch in lower area so it's outside top 12% safe zone
+    frame[500:540, 200:240] = patch
+
+    ev_safe = Event(
+        id=1,
+        scenario_id=1,
+        name="SafeClick",
+        priority=0,
+        conditions=[
+            Condition(
+                id=10,
+                event_id=1,
+                name="c",
+                path="c.png",
+                area=Rect(200, 500, 240, 540),
+                threshold=5,
+                detection_type=DetectionType.EXACT,
+                image_bytes=_encode_png(patch),
+            )
+        ],
+        actions=[
+            Action(
+                id=20,
+                event_id=1,
+                name="click",
+                type="CLICK",
+                click_position_type="AT_POSITION",
+                x=220,
+                y=520,
+            )
+        ],
+    )
+    ev_top_banner = Event(
+        id=2,
+        scenario_id=1,
+        name="TopBannerClick",
+        priority=1,
+        conditions=[
+            Condition(
+                id=11,
+                event_id=2,
+                name="c2",
+                path="c2.png",
+                area=Rect(200, 500, 240, 540),
+                threshold=5,
+                detection_type=DetectionType.EXACT,
+                image_bytes=_encode_png(patch),
+            )
+        ],
+        actions=[
+            Action(
+                id=21,
+                event_id=2,
+                name="top_click",
+                type="CLICK",
+                click_position_type="AT_POSITION",
+                x=220,
+                y=60,  # Inside top 12% of height=1000 (< 120)
+            ),
+            Action(
+                id=22,
+                event_id=2,
+                name="top_swipe",
+                type="SWIPE",
+                from_x=220,
+                from_y=80,  # Inside top 12% safe zone
+                to_x=220,
+                to_y=400,
+            ),
+        ],
+    )
+
+    sc = Scenario(id=1, name="GuardTest", version=21, screen_width=500, screen_height=1000, events=[ev_safe, ev_top_banner])
+    dev = MockDevice(500, 1000)
+    dev.set_frame(frame)
+
+    ex = ScenarioExecutor(
+        sc,
+        dev,
+        config=ExecutorConfig(
+            jitter_px=0,
+            jitter_duration_pct=0.0,
+            allowed_bundle_id="com.nianticlabs.monsterhunternow",
+            top_safe_zone_ratio=0.12,
+        ),
+    )
+
+    # 1. Non-MHN foreground -> paused, zero actions
+    dev.set_active_app("jp.naver.line")
+    rep1 = ex.step()
+    assert len(dev.actions) == 0
+    assert any("jp.naver.line" in msg for msg in rep1.logs)
+
+    # 2. Unknown foreground (fail-safe None) -> still paused, zero actions
+    dev.set_active_app(None)
+    rep2 = ex.step()
+    assert len(dev.actions) == 0
+    assert any("無法確認前景 App" in msg for msg in rep2.logs)
+
+    # 3. Switch back to MHN -> resumes, SafeClick executes (1 tap), TopBannerClick blocked by top safe zone
+    dev.set_active_app("com.nianticlabs.monsterhunternow")
+    ev_safe.keep_detecting = True
+    rep3 = ex.step()
+    assert any("恢復自動執行" in msg for msg in rep3.logs)
+    assert len(dev.actions) == 1
+    assert dev.actions[0].x == 220 and dev.actions[0].y == 520
+    assert any("略過頂部通知安全區點擊" in msg for msg in rep3.logs)
+    assert any("略過頂部通知安全區滑動" in msg for msg in rep3.logs)
+
 

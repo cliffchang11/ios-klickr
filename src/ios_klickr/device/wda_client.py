@@ -51,6 +51,8 @@ class WDAClient(DeviceDriver):
         self._mjpeg_connected: bool = False
         self._mjpeg_stop = threading.Event()
         self._mjpeg_thread: Optional[threading.Thread] = None
+        self._active_app_ts: float = 0.0
+        self._active_app_bundle: Optional[str] = None
 
     def connect(self) -> None:
         """Verify WDA health, create a WebDriver session, and cache screen metrics."""
@@ -243,6 +245,25 @@ class WDAClient(DeviceDriver):
             self.stop_mjpeg_stream()
             self.start_mjpeg_stream()
         return img.copy()
+
+    def active_app_bundle_id(self, max_age_s: float = 0.35) -> Optional[str]:
+        """Query WDA /wda/activeAppInfo with short TTL cache; returns None on failure (fail-safe)."""
+        now = time.monotonic()
+        if self._active_app_bundle and (now - self._active_app_ts) < max_age_s:
+            return self._active_app_bundle
+        try:
+            resp = self._request("GET", "/wda/activeAppInfo", timeout=1.5)
+        except Exception:
+            self._active_app_bundle = None
+            return None
+        val = resp.get("value") if isinstance(resp, dict) else None
+        bid = val.get("bundleId") if isinstance(val, dict) else None
+        if isinstance(bid, str) and bid.strip():
+            self._active_app_bundle = bid.strip()
+            self._active_app_ts = now
+            return self._active_app_bundle
+        self._active_app_bundle = None
+        return None
 
     def tap(self, x: int, y: int, duration_ms: int = 50) -> None:
         """Perform a W3C touch tap at physical pixel coordinates (x, y)."""

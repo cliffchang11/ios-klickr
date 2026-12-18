@@ -47,6 +47,10 @@ class _FakeHTTPSession:
             return _FakeResponse(200, {"value": self._png_b64})
         if url.endswith("/actions"):
             return _FakeResponse(200, {"value": None})
+        if url.endswith("/wda/activeAppInfo"):
+            if getattr(self, "fail_active_app", False):
+                return _FakeResponse(500, {"error": "busy"})
+            return _FakeResponse(200, {"value": {"bundleId": getattr(self, "bundle_id", "com.nianticlabs.monsterhunternow")}})
         return _FakeResponse(404, {"error": "not found"})
 
 
@@ -195,4 +199,15 @@ def test_wda_client_force_refresh_bypasses_stale_cache() -> None:
     # force_refresh hits /screenshot and updates cache with fresh frame (zeros)
     fresh = client.force_refresh()
     assert tuple(fresh[0, 0]) == (0, 0, 0)
+
+
+def test_wda_client_active_app_bundle_id_and_failsafe() -> None:
+    http = _FakeHTTPSession()
+    client = WDAClient(session=http)  # type: ignore[arg-type]
+    assert client.active_app_bundle_id() == "com.nianticlabs.monsterhunternow"
+
+    # Fail-safe: returns None when WDA request fails
+    http.fail_active_app = True  # type: ignore[attr-defined]
+    assert client.active_app_bundle_id(max_age_s=0.0) is None
+
 
