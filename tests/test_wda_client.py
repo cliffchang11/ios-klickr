@@ -135,7 +135,7 @@ def test_ios_connector_ensure_wda_running_restarts_after_replug(monkeypatch) -> 
     conn.stop_all()
 
 
-def test_ios_connector_discover_wifi_device(monkeypatch) -> None:
+def test_ios_connector_discover_wifi_device(monkeypatch, tmp_path) -> None:
     from ios_klickr.device.ios_connector import IOSConnector
 
     class _FakeResp:
@@ -143,11 +143,16 @@ def test_ios_connector_discover_wifi_device(monkeypatch) -> None:
             return {
                 "00008130-001A64A234C0001C": [
                     {"interface": "mobdev2-00008130-001A64A234C0001C-10.10.52.64"}
-                ]
+                ],
+                "STRANGER-UDID-999": [
+                    {"interface": "mobdev2-STRANGER-UDID-999-10.10.52.50"}
+                ],
             }
 
     monkeypatch.setattr("ios_klickr.device.ios_connector.requests.get", lambda *a, **kw: _FakeResp())
-    conn = IOSConnector()
+    conn = IOSConnector(known_devices_path=tmp_path / "known.json", lockdown_dir=tmp_path / "lockdown")
+    assert conn.discover_wifi_device() is None
+    conn.record_usb_device("00008130-001A64A234C0001C", "My iPhone")
     assert conn.discover_wifi_device() == ("00008130-001A64A234C0001C", "10.10.52.64")
 
 
@@ -247,7 +252,7 @@ def test_ios_connector_list_devices_handles_async_api(monkeypatch) -> None:
     assert devs[0].name == "Test iPhone"
 
 
-def test_ios_connector_discover_multiple_wifi_devices_and_prepare_usb(monkeypatch) -> None:
+def test_ios_connector_discover_multiple_wifi_devices_and_prepare_usb(monkeypatch, tmp_path) -> None:
     from ios_klickr.device.ios_connector import IOSConnector
 
     class _FakeResp:
@@ -255,11 +260,18 @@ def test_ios_connector_discover_multiple_wifi_devices_and_prepare_usb(monkeypatc
             return {
                 "UDID-1": [{"interface": "mobdev2-UDID-1-10.10.52.64"}],
                 "UDID-2": [{"interface": "mobdev2-UDID-2-10.10.52.88"}],
+                "UDID-STRANGER": [{"interface": "mobdev2-UDID-STRANGER-10.10.52.50"}],
             }
 
     monkeypatch.setattr("ios_klickr.device.ios_connector.requests.get", lambda *a, **kw: _FakeResp())
-    conn = IOSConnector()
-    assert conn.discover_wifi_devices() == [("UDID-1", "10.10.52.64"), ("UDID-2", "10.10.52.88")]
+    lockdown_dir = tmp_path / "lockdown"
+    lockdown_dir.mkdir()
+    (lockdown_dir / "UDID-1.plist").write_text("plist", encoding="utf-8")
+    (lockdown_dir / "SystemConfiguration.plist").write_text("sys", encoding="utf-8")
+
+    conn = IOSConnector(known_devices_path=tmp_path / "known.json", lockdown_dir=lockdown_dir)
+    # Only UDID-1 is in lockdown; UDID-2 not yet recorded, UDID-STRANGER ignored
+    assert conn.discover_wifi_devices() == [("UDID-1", "10.10.52.64")]
 
     ran_cmds: list[list[str]] = []
 
@@ -276,6 +288,8 @@ def test_ios_connector_discover_multiple_wifi_devices_and_prepare_usb(monkeypatc
     assert any("wifi-connections" in c and "on" in c for c in ran_cmds)
     assert any("auto-mount" in c for c in ran_cmds)
     assert conn.has_wda_installed("UDID-2") is True
+    # Now both UDID-1 (lockdown) and UDID-2 (USB-recorded) appear, stranger still excluded
+    assert conn.discover_wifi_devices() == [("UDID-1", "10.10.52.64"), ("UDID-2", "10.10.52.88")]
 
 
 

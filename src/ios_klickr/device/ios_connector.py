@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 import inspect
+import json
 from pathlib import Path
 import re
 import shutil
@@ -63,11 +64,66 @@ def _run_maybe_async(value: Any) -> Any:
 class IOSConnector:
     """Manages USB/Wi-Fi device discovery, port forwarding, and WDA startup."""
 
-    def __init__(self, wda_port: int = 8100, mjpeg_port: int = 9100) -> None:
+    def __init__(
+        self,
+        wda_port: int = 8100,
+        mjpeg_port: int = 9100,
+        known_devices_path: Optional[Path] = None,
+        lockdown_dir: Optional[Path] = None,
+    ) -> None:
         self.wda_port = wda_port
         self.mjpeg_port = mjpeg_port
         self._forward_procs: list[subprocess.Popen[bytes]] = []
         self._wda_proc: Optional[subprocess.Popen[bytes]] = None
+        self._known_devices_path = known_devices_path or (
+            Path.home() / ".config" / "ios_klickr" / "known_devices.json"
+        )
+        if lockdown_dir is not None:
+            self._lockdown_dir = lockdown_dir
+        elif sys.platform == "win32":
+            self._lockdown_dir = Path("C:/ProgramData/Apple/Lockdown")
+        elif sys.platform == "darwin":
+            self._lockdown_dir = Path("/var/db/lockdown")
+        else:
+            self._lockdown_dir = Path("/var/lib/lockdown")
+
+    def _load_known_devices(self) -> dict[str, str]:
+        try:
+            if self._known_devices_path.is_file():
+                data = json.loads(self._known_devices_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return {str(k): str(v) for k, v in data.items()}
+        except Exception:  # noqa: BLE001
+            pass
+        return {}
+
+    def record_usb_device(self, udid: str, name: str = "") -> None:
+        """Persist a USB-connected device UDID into the local trusted device allowlist."""
+        if not udid:
+            return
+        known = self._load_known_devices()
+        if known.get(udid) == (name or known.get(udid, "")) and udid in known:
+            return
+        known[udid] = name or known.get(udid, "") or "iPhone"
+        try:
+            self._known_devices_path.parent.mkdir(parents=True, exist_ok=True)
+            self._known_devices_path.write_text(
+                json.dumps(known, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+    def get_trusted_udids(self) -> set[str]:
+        """Return UDIDs previously connected via USB or present in system lockdown pairing records."""
+        trusted = set(self._load_known_devices().keys())
+        try:
+            if self._lockdown_dir.is_dir():
+                for plist in self._lockdown_dir.glob("*.plist"):
+                    if plist.stem != "SystemConfiguration":
+                        trusted.add(plist.stem)
+        except Exception:  # noqa: BLE001
+            pass
+        return trusted
 
     def list_devices(self) -> list[ConnectedDevice]:
         """Discover USB-connected iOS devices using pymobiledevice3 (supports both sync and async APIs)."""
@@ -87,6 +143,7 @@ class IOSConnector:
                     info.ios_version = str(ld.all_values.get("ProductVersion", ""))
                 except Exception:  # noqa: BLE001
                     pass
+                self.record_usb_device(info.udid, info.name)
                 result.append(info)
             return result
         except Exception:  # noqa: BLE001
@@ -234,6 +291,7 @@ class IOSConnector:
 
     def prepare_usb_device(self, udid: str, is_ios17_plus: bool = True) -> None:
         """Ensure USB device is paired, Wi-Fi connections enabled, and DeveloperDiskImage mounted."""
+        self.record_usb_device(udid)
         subprocess.run(
             build_pmd3_cmd("lockdown", "pair", "--udid", udid),
             capture_output=True,
@@ -249,16 +307,19 @@ class IOSConnector:
         if is_ios17_plus and self._wait_usb_tunnel(udid, timeout_s=5.0):
             self._ensure_developer_image_mounted(udid)
 
-    def discover_wifi_devices(self) -> list[tuple[str, str]]:
-        """Query local tunneld for all Wi-Fi/mobdev2 paired devices, returning [(udid, ip), ...]."""
+    def discover_wifi_devices(self, trusted_only: bool = True) -> list[tuple[str, str]]:
+        """Query local tunneld for Wi-Fi/mobdev2 devices, filtered to trusted USB-paired UDIDs."""
         try:
             resp = requests.get("http://127.0.0.1:49151/", timeout=1.0)
             data = resp.json()
         except Exception:  # noqa: BLE001
             return []
+        trusted = self.get_trusted_udids() if trusted_only else None
         found: list[tuple[str, str]] = []
         seen: set[str] = set()
         for udid, entries in data.items():
+            if trusted is not None and udid not in trusted:
+                continue
             for entry in entries:
                 iface = str(entry.get("interface", ""))
                 m = re.search(r"(\d+\.\d+\.\d+\.\d+)$", iface)
