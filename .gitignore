@@ -12,4 +12,5 @@ tools/plumesign*
 tools/zsign
 *.ipa
 *.zip
+!SmartAutoClicker-new.zip
 
