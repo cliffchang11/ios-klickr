@@ -209,11 +209,12 @@ class MainWindow(QMainWindow):
         ev_layout = QVBoxLayout(ev_group)
 
         ev_btns = FlowLayout(margin=0, h_spacing=6, v_spacing=6)
-        self.btn_ev_add = QPushButton("+ 新增")
+        self.btn_ev_add = QPushButton("＋ 新增事件")
         self.btn_ev_dup = QPushButton("複製")
-        self.btn_ev_toggle = QPushButton("✓/○ 忽略切換")
-        self.btn_ev_up = QPushButton("▲")
-        self.btn_ev_down = QPushButton("▼")
+        self.btn_ev_toggle = QPushButton("啟用 / 停用")
+        self.btn_ev_toggle.setToolTip("切換此事件是否啟用（也可直接雙擊事件列）")
+        self.btn_ev_up = QPushButton("↑ 上移")
+        self.btn_ev_down = QPushButton("↓ 下移")
         self.btn_ev_del = QPushButton("🗑 刪除")
         self.btn_ev_del.setObjectName("dangerBtn")
         for b in (
@@ -228,12 +229,14 @@ class MainWindow(QMainWindow):
         ev_layout.addLayout(ev_btns)
 
         self.event_list = QListWidget()
+        self.event_list.setToolTip("雙擊任一事件可快速切換「啟用 / 停用」")
         ev_layout.addWidget(self.event_list)
 
         ev_props = FlowLayout(margin=0, h_spacing=6, v_spacing=6)
-        ev_props.addWidget(QLabel("名稱:"))
+        ev_props.addWidget(QLabel("事件名稱:"))
         self.ev_name_edit = QLineEdit()
         self.ev_name_edit.setMinimumWidth(140)
+        self.ev_name_edit.setPlaceholderText("輸入事件名稱")
         self.ev_op_combo = QComboBox()
         self.ev_op_combo.addItems(["全部條件 (AND)", "任一條件 (OR)"])
         self.ev_cooldown_spin = QSpinBox()
@@ -249,24 +252,41 @@ class MainWindow(QMainWindow):
         return ev_group
 
     def _build_condition_group(self) -> QGroupBox:
-        cond_group = QGroupBox("條件編輯與單鍵重拍")
+        cond_group = QGroupBox("條件設定")
         cond_layout = QVBoxLayout(cond_group)
+        cond_layout.setSpacing(8)
 
         cond_top = QHBoxLayout()
+        cond_top.setSpacing(6)
+        self.btn_cond_prev = QPushButton("◀")
+        self.btn_cond_prev.setFixedWidth(32)
+        self.btn_cond_prev.setToolTip("上一個條件")
         self.cond_combo = QComboBox()
-        self.btn_cond_add = QPushButton("+ 框選新增條件")
-        self.btn_cond_del = QPushButton("🗑 刪除條件")
+        self.btn_cond_next = QPushButton("▶")
+        self.btn_cond_next.setFixedWidth(32)
+        self.btn_cond_next.setToolTip("下一個條件")
+        self.cond_count_label = QLabel("0 / 0")
+        self.btn_cond_add = QPushButton("＋ 框選新增")
+        self.btn_cond_del = QPushButton("🗑 刪除")
         self.btn_cond_del.setObjectName("dangerBtn")
+        cond_top.addWidget(self.btn_cond_prev)
         cond_top.addWidget(self.cond_combo, stretch=1)
+        cond_top.addWidget(self.btn_cond_next)
+        cond_top.addWidget(self.cond_count_label)
         cond_top.addWidget(self.btn_cond_add)
         cond_top.addWidget(self.btn_cond_del)
         cond_layout.addLayout(cond_top)
 
+        cond_body = QHBoxLayout()
+        cond_body.setSpacing(10)
         self.cond_thumb = QLabel("無條件縮圖")
-        self.cond_thumb.setFixedHeight(64)
+        self.cond_thumb.setFixedSize(76, 76)
         self.cond_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        cond_layout.addWidget(self.cond_thumb)
+        self.cond_thumb.setStyleSheet("background-color: #0F141C; border: 1px solid #2E3A4E; border-radius: 8px;")
+        cond_body.addWidget(self.cond_thumb)
 
+        cond_fields = QVBoxLayout()
+        cond_fields.setSpacing(6)
         cond_ctrl = FlowLayout(margin=0, h_spacing=6, v_spacing=6)
         self.cond_name_edit = QLineEdit()
         self.cond_name_edit.setMinimumWidth(120)
@@ -275,39 +295,63 @@ class MainWindow(QMainWindow):
         self.cond_should_combo.addItems(["出現時觸發", "消失時觸發"])
         self.threshold_spin = QSpinBox()
         self.threshold_spin.setRange(0, 100)
-        self.det_type_combo = QComboBox()
-        self.det_type_combo.addItems(["精確位置 (EXACT)", "全螢幕 (WHOLE)", "指定區域 (IN_AREA)"])
-        self.btn_recapture = QPushButton("📷 重拍此條件圖")
-        self.btn_search_area = QPushButton("📐 框選搜尋區域")
-        self.btn_apply_default_area = QPushButton("📌 套用預設區域")
+        self.btn_recapture = QPushButton("📷 重拍圖片")
         for w in (
             self.cond_name_edit,
             self.cond_should_combo,
             QLabel("誤差(%):"),
             self.threshold_spin,
-            self.det_type_combo,
             self.btn_recapture,
+        ):
+            cond_ctrl.addWidget(w)
+        cond_fields.addLayout(cond_ctrl)
+
+        cond_area_row = FlowLayout(margin=0, h_spacing=6, v_spacing=6)
+        self.det_type_combo = QComboBox()
+        self.det_type_combo.addItems(["精確位置 (EXACT)", "全螢幕 (WHOLE)", "指定區域 (IN_AREA)"])
+        self.btn_search_area = QPushButton("📐 框選搜尋區域")
+        self.btn_apply_default_area = QPushButton("📌 套用預設區域")
+        for w in (
+            QLabel("比對範圍:"),
+            self.det_type_combo,
             self.btn_search_area,
             self.btn_apply_default_area,
         ):
-            cond_ctrl.addWidget(w)
-        cond_layout.addLayout(cond_ctrl)
+            cond_area_row.addWidget(w)
+        cond_fields.addLayout(cond_area_row)
+        cond_body.addLayout(cond_fields, stretch=1)
+        cond_layout.addLayout(cond_body)
         return cond_group
 
     def _build_action_group(self) -> QGroupBox:
         act_group = QGroupBox("動作設定")
         act_layout = QVBoxLayout(act_group)
+        act_layout.setSpacing(8)
 
         act_top = QHBoxLayout()
+        act_top.setSpacing(6)
+        self.btn_act_prev = QPushButton("◀")
+        self.btn_act_prev.setFixedWidth(32)
+        self.btn_act_prev.setToolTip("上一個動作")
         self.act_combo = QComboBox()
-        self.btn_act_add_click = QPushButton("+ 點擊")
-        self.btn_act_add_swipe = QPushButton("+ 滑動")
-        self.btn_act_add_pause = QPushButton("+ 等待")
-        self.btn_act_up = QPushButton("▲")
-        self.btn_act_down = QPushButton("▼")
+        self.btn_act_next = QPushButton("▶")
+        self.btn_act_next.setFixedWidth(32)
+        self.btn_act_next.setToolTip("下一個動作")
+        self.act_count_label = QLabel("0 / 0")
+        act_top.addWidget(self.btn_act_prev)
+        act_top.addWidget(self.act_combo, stretch=1)
+        act_top.addWidget(self.btn_act_next)
+        act_top.addWidget(self.act_count_label)
+        act_layout.addLayout(act_top)
+
+        act_manage = FlowLayout(margin=0, h_spacing=6, v_spacing=6)
+        self.btn_act_add_click = QPushButton("＋ 點擊")
+        self.btn_act_add_swipe = QPushButton("＋ 滑動")
+        self.btn_act_add_pause = QPushButton("＋ 等待")
+        self.btn_act_up = QPushButton("↑ 上移")
+        self.btn_act_down = QPushButton("↓ 下移")
         self.btn_act_del = QPushButton("🗑 刪除")
         self.btn_act_del.setObjectName("dangerBtn")
-        act_top.addWidget(self.act_combo, stretch=1)
         for b in (
             self.btn_act_add_click,
             self.btn_act_add_swipe,
@@ -316,14 +360,14 @@ class MainWindow(QMainWindow):
             self.btn_act_down,
             self.btn_act_del,
         ):
-            act_top.addWidget(b)
-        act_layout.addLayout(act_top)
+            act_manage.addWidget(b)
+        act_layout.addLayout(act_manage)
 
         act_ctrl = FlowLayout(margin=0, h_spacing=6, v_spacing=6)
         self.act_click_mode_combo = QComboBox()
         self.act_click_mode_combo.addItems(["點在條件圖上", "點指定座標"])
-        self.btn_pick_point = QPushButton("🎯 重設點擊座標")
-        self.btn_pick_swipe = QPushButton("✏️ 拖曳畫滑動路徑")
+        self.btn_pick_point = QPushButton("🎯 指定點擊座標")
+        self.btn_pick_swipe = QPushButton("✏️ 畫滑動路徑")
         self.act_dur_label = QLabel("時長(ms):")
         self.act_dur_spin = QSpinBox()
         self.act_dur_spin.setRange(1, 60000)
@@ -357,6 +401,7 @@ class MainWindow(QMainWindow):
         self.btn_toggle_panel.clicked.connect(self._on_toggle_right_panel)
 
         self.event_list.currentRowChanged.connect(self._on_event_selected)
+        self.event_list.itemDoubleClicked.connect(lambda _: self._on_ev_toggle())
         self.btn_ev_add.clicked.connect(self._on_ev_add)
         self.btn_ev_dup.clicked.connect(self._on_ev_dup)
         self.btn_ev_toggle.clicked.connect(self._on_ev_toggle)
@@ -369,6 +414,8 @@ class MainWindow(QMainWindow):
         self.ev_keep_chk.toggled.connect(self._on_ev_props_changed)
 
         self.cond_combo.currentIndexChanged.connect(self._on_condition_selected)
+        self.btn_cond_prev.clicked.connect(lambda: self._step_combo(self.cond_combo, -1))
+        self.btn_cond_next.clicked.connect(lambda: self._step_combo(self.cond_combo, 1))
         self.btn_cond_add.clicked.connect(self._on_cond_add_clicked)
         self.btn_cond_del.clicked.connect(self._on_cond_del_clicked)
         self.cond_name_edit.textEdited.connect(self._on_cond_props_changed)
@@ -380,6 +427,8 @@ class MainWindow(QMainWindow):
         self.btn_apply_default_area.clicked.connect(self._on_apply_default_area_clicked)
 
         self.act_combo.currentIndexChanged.connect(self._on_action_selected)
+        self.btn_act_prev.clicked.connect(lambda: self._step_combo(self.act_combo, -1))
+        self.btn_act_next.clicked.connect(lambda: self._step_combo(self.act_combo, 1))
         self.btn_act_add_click.clicked.connect(lambda: self._on_act_add("CLICK"))
         self.btn_act_add_swipe.clicked.connect(lambda: self._on_act_add("SWIPE"))
         self.btn_act_add_pause.clicked.connect(lambda: self._on_act_add("PAUSE"))
@@ -993,7 +1042,21 @@ class MainWindow(QMainWindow):
             return ev.conditions[idx]
         return None
 
+    @staticmethod
+    def _step_combo(combo: QComboBox, delta: int) -> None:
+        count = combo.count()
+        if count <= 0:
+            return
+        new_idx = max(0, min(count - 1, combo.currentIndex() + delta))
+        if new_idx != combo.currentIndex():
+            combo.setCurrentIndex(new_idx)
+
     def _on_condition_selected(self, idx: int) -> None:
+        ev = self._current_event()
+        total = len(ev.conditions) if ev else 0
+        self.cond_count_label.setText(f"{idx + 1 if total > 0 and idx >= 0 else 0} / {total}")
+        self.btn_cond_prev.setEnabled(total > 1 and idx > 0)
+        self.btn_cond_next.setEnabled(total > 1 and 0 <= idx < total - 1)
         cond = self._current_condition()
         for w in (self.cond_name_edit, self.cond_should_combo, self.threshold_spin, self.det_type_combo):
             w.blockSignals(True)
@@ -1001,19 +1064,24 @@ class MainWindow(QMainWindow):
             self.cond_thumb.setText("無條件縮圖")
             self.cond_name_edit.clear()
             self.canvas.set_search_area_overlay(None)
+            self.btn_search_area.setVisible(False)
+            self.btn_apply_default_area.setVisible(False)
         else:
             self.cond_name_edit.setText(cond.name)
             self.cond_should_combo.setCurrentIndex(0 if cond.should_be_detected else 1)
             self.threshold_spin.setValue(cond.threshold)
             self.det_type_combo.setCurrentIndex(int(cond.detection_type) - 1)
-            if cond.detection_type == DetectionType.IN_AREA and cond.detection_area is not None:
+            is_in_area = cond.detection_type == DetectionType.IN_AREA
+            self.btn_search_area.setVisible(is_in_area)
+            self.btn_apply_default_area.setVisible(is_in_area)
+            if is_in_area and cond.detection_area is not None:
                 self.canvas.set_search_area_overlay(cond.detection_area)
             else:
                 self.canvas.set_search_area_overlay(None)
             if cond.image_bytes:
                 pix = QPixmap()
                 pix.loadFromData(cond.image_bytes)
-                self.cond_thumb.setPixmap(pix.scaledToHeight(60, Qt.TransformationMode.SmoothTransformation))
+                self.cond_thumb.setPixmap(pix.scaledToHeight(68, Qt.TransformationMode.SmoothTransformation))
             else:
                 self.cond_thumb.setText("無圖片資料")
         for w in (self.cond_name_edit, self.cond_should_combo, self.threshold_spin, self.det_type_combo):
@@ -1038,7 +1106,10 @@ class MainWindow(QMainWindow):
         cond = self._current_condition()
         if cond and 0 <= idx <= 2:
             cond.detection_type = DetectionType(idx + 1)
-            if cond.detection_type == DetectionType.IN_AREA:
+            is_in_area = cond.detection_type == DetectionType.IN_AREA
+            self.btn_search_area.setVisible(is_in_area)
+            self.btn_apply_default_area.setVisible(is_in_area)
+            if is_in_area:
                 if cond.detection_area is None and self._last_search_area is not None:
                     a = self._last_search_area
                     cond.detection_area = Rect(a.left, a.top, a.right, a.bottom)
@@ -1159,6 +1230,11 @@ class MainWindow(QMainWindow):
         return None
 
     def _on_action_selected(self, idx: int) -> None:
+        ev = self._current_event()
+        total = len(ev.actions) if ev else 0
+        self.act_count_label.setText(f"{idx + 1 if total > 0 and idx >= 0 else 0} / {total}")
+        self.btn_act_prev.setEnabled(total > 1 and idx > 0)
+        self.btn_act_next.setEnabled(total > 1 and 0 <= idx < total - 1)
         act = self._current_action()
         self.act_click_mode_combo.blockSignals(True)
         self.act_dur_spin.blockSignals(True)
@@ -1174,6 +1250,7 @@ class MainWindow(QMainWindow):
             self.act_click_mode_combo.setVisible(True)
             self.btn_pick_point.setVisible(True)
             self.btn_pick_swipe.setVisible(False)
+            self.act_dur_label.setText("按住(ms):")
             self.act_dur_label.setVisible(True)
             self.act_dur_spin.setVisible(True)
             is_cond = act.click_position_type == "ON_DETECTED_CONDITION"
@@ -1188,6 +1265,7 @@ class MainWindow(QMainWindow):
             self.act_click_mode_combo.setVisible(False)
             self.btn_pick_point.setVisible(False)
             self.btn_pick_swipe.setVisible(True)
+            self.act_dur_label.setText("滑動(ms):")
             self.act_dur_label.setVisible(True)
             self.act_dur_spin.setVisible(True)
             self.act_dur_spin.setValue(act.swipe_duration)
@@ -1198,6 +1276,7 @@ class MainWindow(QMainWindow):
             self.act_click_mode_combo.setVisible(False)
             self.btn_pick_point.setVisible(False)
             self.btn_pick_swipe.setVisible(False)
+            self.act_dur_label.setText("等待(ms):")
             self.act_dur_label.setVisible(True)
             self.act_dur_spin.setVisible(True)
             self.act_dur_spin.setValue(act.pause_duration)
