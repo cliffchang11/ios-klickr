@@ -75,6 +75,7 @@ class IOSConnector:
         self.mjpeg_port = mjpeg_port
         self._forward_procs: list[subprocess.Popen[bytes]] = []
         self._wda_proc: Optional[subprocess.Popen[bytes]] = None
+        self._wda_bundle_cache: dict[str, str] = {}
         self._known_devices_path = known_devices_path or (
             Path.home() / ".config" / "ios_klickr" / "known_devices.json"
         )
@@ -223,25 +224,34 @@ class IOSConnector:
         except Exception:  # noqa: BLE001
             return False
 
-    def _query_wda_bundle_id(self, udid: str) -> Optional[str]:
+    def _query_wda_bundle_id(self, udid: str, use_tunnel: bool = False) -> Optional[str]:
         """Return installed WebDriverAgentRunner bundle ID on the device, or None if not installed."""
+        flag = "--tunnel" if use_tunnel else "--udid"
         proc = subprocess.run(
-            build_pmd3_cmd("apps", "list", "--udid", udid),
+            build_pmd3_cmd("apps", "list", flag, udid),
             capture_output=True,
             text=True,
             timeout=10,
             check=False,
         )
         m = re.search(r'com\.facebook\.WebDriverAgentRunner\.xctrunner[^"\s]*', proc.stdout)
-        return m.group(0) if m else None
+        if m:
+            self._wda_bundle_cache[udid] = m.group(0)
+            return m.group(0)
+        return None
 
     def has_wda_installed(self, udid: str) -> bool:
         """Return True if WebDriverAgentRunner is installed on the given device."""
-        return self._query_wda_bundle_id(udid) is not None
+        return (udid in self._wda_bundle_cache) or (self._query_wda_bundle_id(udid) is not None)
 
-    def find_wda_bundle_id(self, udid: str) -> str:
-        """Discover installed WebDriverAgentRunner bundle ID on the device."""
-        return self._query_wda_bundle_id(udid) or "com.facebook.WebDriverAgentRunner.xctrunner.6SZFS7K342"
+    def find_wda_bundle_id(self, udid: str, use_tunnel: bool = False) -> str:
+        """Discover installed WebDriverAgentRunner bundle ID on the device (cached)."""
+        if udid in self._wda_bundle_cache:
+            return self._wda_bundle_cache[udid]
+        return (
+            self._query_wda_bundle_id(udid, use_tunnel=use_tunnel)
+            or "com.facebook.WebDriverAgentRunner.xctrunner.6SZFS7K342"
+        )
 
     def find_wda_ipa(self) -> Optional[Path]:
         """Locate an unsigned/pre-built WebDriverAgent IPA for one-click signing & installation."""
@@ -343,7 +353,7 @@ class IOSConnector:
         if force_restart:
             time.sleep(0.5)
         self._ensure_developer_image_mounted(udid)
-        bundle_id = self.find_wda_bundle_id(udid)
+        bundle_id = self.find_wda_bundle_id(udid, use_tunnel=True)
         cmd = build_pmd3_cmd("developer", "dvt", "xcuitest", "--tunnel", udid, bundle_id)
         self._wda_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         deadline = time.monotonic() + timeout_s

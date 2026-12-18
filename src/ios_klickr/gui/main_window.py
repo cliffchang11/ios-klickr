@@ -66,6 +66,8 @@ class MainWindow(QMainWindow):
 
         self._connector = IOSConnector()
         self._device: Optional[DeviceDriver] = None
+        self._connected_wifi_dev: Optional[tuple[str, str]] = None
+        self._connected_usb_dev: Optional[ConnectedDevice] = None
         self._scenario: Optional[Scenario] = None
         self._scenario_path: Optional[str] = None
         self._executor: Optional[ScenarioExecutor] = None
@@ -581,6 +583,8 @@ class MainWindow(QMainWindow):
                 return
             ipa_path = Path(picked)
 
+        self._connected_wifi_dev = selected_wifi
+        self._connected_usb_dev = selected_usb
         self.btn_connect.setEnabled(False)
         self.btn_usb_check.setEnabled(False)
         self.status_label.setText(f"正在為 {device.name} 簽名並安裝 WDA...")
@@ -698,6 +702,8 @@ class MainWindow(QMainWindow):
             if not self._maybe_offer_wda_install(selected_usb, auto_connect_after=True):
                 return
 
+        self._connected_wifi_dev = selected_wifi
+        self._connected_usb_dev = selected_usb
         self.btn_connect.setEnabled(False)
         self.status_label.setText("正在自動準備裝置並喚醒 WDA...")
         self._append_log("正在背景自動配對、確認 Wi-Fi 權限、掛載映像檔並啟動 WDA...")
@@ -1415,7 +1421,12 @@ class MainWindow(QMainWindow):
             try:
                 self._device.close()
                 if self.mode_combo.currentIndex() == 1:
-                    wifi_dev = self._connector.discover_wifi_device()
+                    target_wifi = self._connected_wifi_dev
+                    if target_wifi is not None:
+                        matches = [d for d in self._connector.discover_wifi_devices() if d[0] == target_wifi[0]]
+                        wifi_dev = matches[0] if matches else target_wifi
+                    else:
+                        wifi_dev = self._connector.discover_wifi_device()
                     if not wifi_dev:
                         return False
                     if not self._connector.ensure_wifi_wda_running(
@@ -1426,8 +1437,13 @@ class MainWindow(QMainWindow):
                     devices = self._connector.list_devices()
                     if not devices:
                         return False
+                    target_usb = devices[0]
+                    if self._connected_usb_dev is not None:
+                        matched = [d for d in devices if d.udid == self._connected_usb_dev.udid]
+                        if matched:
+                            target_usb = matched[0]
                     if not self._connector.ensure_wda_running(
-                        devices[0], timeout_s=20.0, force_restart=True
+                        target_usb, timeout_s=20.0, force_restart=True
                     ):
                         return False
                 self._device.connect()
