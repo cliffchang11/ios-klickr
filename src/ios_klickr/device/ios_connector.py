@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
+import inspect
+from pathlib import Path
 import re
 import shutil
 import socket
 import subprocess
 import sys
 import time
-from typing import Optional
+from typing import Any, Optional
 
 import psutil
 import requests
@@ -43,6 +46,20 @@ def build_pmd3_cmd(*args: str) -> list[str]:
     return [sys.executable, "-m", "pymobiledevice3", *args]
 
 
+def _run_maybe_async(value: Any) -> Any:
+    """Resolve an awaitable returned by newer pymobiledevice3 async APIs, or return sync values as-is."""
+    if not inspect.isawaitable(value):
+        return value
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(value)
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, value).result()
+
+
 class IOSConnector:
     """Manages USB/Wi-Fi device discovery, port forwarding, and WDA startup."""
 
@@ -53,17 +70,18 @@ class IOSConnector:
         self._wda_proc: Optional[subprocess.Popen[bytes]] = None
 
     def list_devices(self) -> list[ConnectedDevice]:
-        """Discover USB-connected iOS devices using pymobiledevice3 (cross-platform)."""
+        """Discover USB-connected iOS devices using pymobiledevice3 (supports both sync and async APIs)."""
         try:
             from pymobiledevice3.lockdown import create_using_usbmux
             from pymobiledevice3.usbmux import list_devices as usbmux_list_devices
 
-            usb_devs = [d for d in usbmux_list_devices() if d.connection_type == "USB"]
+            all_devs = _run_maybe_async(usbmux_list_devices())
+            usb_devs = [d for d in all_devs if d.connection_type == "USB"]
             result: list[ConnectedDevice] = []
             for d in usb_devs:
                 info = ConnectedDevice(udid=d.serial)
                 try:
-                    ld = create_using_usbmux(serial=d.serial)
+                    ld = _run_maybe_async(create_using_usbmux(serial=d.serial))
                     info.name = str(ld.all_values.get("DeviceName", "iPhone"))
                     info.product_type = str(ld.all_values.get("ProductType", ""))
                     info.ios_version = str(ld.all_values.get("ProductVersion", ""))
@@ -148,32 +166,111 @@ class IOSConnector:
         except Exception:  # noqa: BLE001
             return False
 
-    def find_wda_bundle_id(self, udid: str) -> str:
-        """Discover installed WebDriverAgentRunner bundle ID on the device."""
+    def _query_wda_bundle_id(self, udid: str) -> Optional[str]:
+        """Return installed WebDriverAgentRunner bundle ID on the device, or None if not installed."""
         proc = subprocess.run(
             build_pmd3_cmd("apps", "list", "--udid", udid),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        m = re.search(r'com\.facebook\.WebDriverAgentRunner\.xctrunner[^"\s]*', proc.stdout)
+        return m.group(0) if m else None
+
+    def has_wda_installed(self, udid: str) -> bool:
+        """Return True if WebDriverAgentRunner is installed on the given device."""
+        return self._query_wda_bundle_id(udid) is not None
+
+    def find_wda_bundle_id(self, udid: str) -> str:
+        """Discover installed WebDriverAgentRunner bundle ID on the device."""
+        return self._query_wda_bundle_id(udid) or "com.facebook.WebDriverAgentRunner.xctrunner.6SZFS7K342"
+
+    def find_wda_ipa(self) -> Optional[Path]:
+        """Locate an unsigned/pre-built WebDriverAgent IPA for one-click signing & installation."""
+        root = Path(__file__).resolve().parents[3]
+        candidates = [
+            Path.home() / "Downloads" / "WebDriverAgentRunner-Runner.ipa",
+            root / "WebDriverAgentRunner-Runner.ipa",
+            root / "WebDriverAgentRunner-Runner-ipa.zip",
+            root / "tools" / "out" / "WDA-zsign.ipa",
+        ]
+        for p in candidates:
+            if p.is_file():
+                return p
+        return None
+
+    def install_wda(self, udid: str, ipa_path: Path) -> tuple[bool, str]:
+        """Sign and install WebDriverAgent IPA onto the target USB device via install_wda_docker.sh."""
+        script = Path(__file__).resolve().parents[3] / "tools" / "install_wda_docker.sh"
+        if not script.is_file():
+            return (False, f"找不到安裝腳本：{script}")
+        proc = subprocess.run(
+            [str(script), str(ipa_path), udid],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        output = (proc.stdout + "\n" + proc.stderr).strip()
+        return (proc.returncode == 0, output)
+
+    def _ensure_developer_image_mounted(self, udid: str) -> None:
+        """Mount iOS DeveloperDiskImage via tunnel if not yet mounted."""
+        mounter = subprocess.run(
+            build_pmd3_cmd("mounter", "list", "--tunnel", udid),
             capture_output=True,
             text=True,
             timeout=8,
             check=False,
         )
-        m = re.search(r'com\.facebook\.WebDriverAgentRunner\.xctrunner[^"\s]*', proc.stdout)
-        return m.group(0) if m else "com.facebook.WebDriverAgentRunner.xctrunner.6SZFS7K342"
+        if mounter.stdout.strip() == "[]":
+            subprocess.run(
+                build_pmd3_cmd("mounter", "auto-mount", "--tunnel", udid),
+                capture_output=True,
+                timeout=35,
+                check=False,
+            )
 
-    def discover_wifi_device(self) -> Optional[tuple[str, str]]:
-        """Query local tunneld for a Wi-Fi/mobdev2 paired device, returning (udid, ip)."""
+    def prepare_usb_device(self, udid: str, is_ios17_plus: bool = True) -> None:
+        """Ensure USB device is paired, Wi-Fi connections enabled, and DeveloperDiskImage mounted."""
+        subprocess.run(
+            build_pmd3_cmd("lockdown", "pair", "--udid", udid),
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        subprocess.run(
+            build_pmd3_cmd("lockdown", "wifi-connections", "on", "--udid", udid),
+            capture_output=True,
+            timeout=8,
+            check=False,
+        )
+        if is_ios17_plus and self._wait_usb_tunnel(udid, timeout_s=5.0):
+            self._ensure_developer_image_mounted(udid)
+
+    def discover_wifi_devices(self) -> list[tuple[str, str]]:
+        """Query local tunneld for all Wi-Fi/mobdev2 paired devices, returning [(udid, ip), ...]."""
         try:
             resp = requests.get("http://127.0.0.1:49151/", timeout=1.0)
             data = resp.json()
         except Exception:  # noqa: BLE001
-            return None
+            return []
+        found: list[tuple[str, str]] = []
+        seen: set[str] = set()
         for udid, entries in data.items():
             for entry in entries:
                 iface = str(entry.get("interface", ""))
                 m = re.search(r"(\d+\.\d+\.\d+\.\d+)$", iface)
-                if m:
-                    return (udid, m.group(1))
-        return None
+                if m and udid not in seen:
+                    seen.add(udid)
+                    found.append((udid, m.group(1)))
+        return found
+
+    def discover_wifi_device(self) -> Optional[tuple[str, str]]:
+        """Query local tunneld for the first Wi-Fi/mobdev2 paired device, returning (udid, ip)."""
+        devs = self.discover_wifi_devices()
+        return devs[0] if devs else None
 
     def ensure_wifi_wda_running(
         self, udid: str, ip: str, timeout_s: float = 20.0, force_restart: bool = False
@@ -184,6 +281,7 @@ class IOSConnector:
         self.stop_wda()
         if force_restart:
             time.sleep(0.5)
+        self._ensure_developer_image_mounted(udid)
         bundle_id = self.find_wda_bundle_id(udid)
         cmd = build_pmd3_cmd("developer", "dvt", "xcuitest", "--tunnel", udid, bundle_id)
         self._wda_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -222,20 +320,7 @@ class IOSConnector:
         if device.is_ios17_plus:
             if not self._wait_usb_tunnel(device.udid, timeout_s=5.0):
                 return False
-            mounter = subprocess.run(
-                build_pmd3_cmd("mounter", "list", "--tunnel", device.udid),
-                capture_output=True,
-                text=True,
-                timeout=6,
-                check=False,
-            )
-            if mounter.stdout.strip() == "[]":
-                subprocess.run(
-                    build_pmd3_cmd("mounter", "auto-mount", "--tunnel", device.udid),
-                    capture_output=True,
-                    timeout=20,
-                    check=False,
-                )
+            self._ensure_developer_image_mounted(device.udid)
 
         bundle_id = self.find_wda_bundle_id(device.udid)
         args = ["developer", "dvt", "xcuitest"]

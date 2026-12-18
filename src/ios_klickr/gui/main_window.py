@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QGroupBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -31,7 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..device.base import DeviceDriver
-from ..device.ios_connector import IOSConnector
+from ..device.ios_connector import ConnectedDevice, IOSConnector
 from ..device.wda_client import WDAClient
 from ..engine.executor import ExecutorConfig, MHN_BUNDLE_ID, ScenarioExecutor, StepReport
 from ..engine.mock_device import MockDevice
@@ -50,6 +51,7 @@ class _WorkerBridge(QObject):
     stopped_signal = Signal()
     connect_done_signal = Signal(object, str, str)  # (WDAClient or None, mode_tag, err_msg)
     refresh_done_signal = Signal(object, str)       # (np.ndarray or None, err_msg)
+    install_done_signal = Signal(bool, str, object) # (success, message, ConnectedDevice or None)
 
 
 class MainWindow(QMainWindow):
@@ -373,6 +375,7 @@ class MainWindow(QMainWindow):
         self.canvas.swipe_picked.connect(self._on_swipe_captured)
         self.canvas.remote_tap.connect(self._on_remote_tap)
         self.canvas.remote_swipe.connect(self._on_remote_swipe)
+        self._bridge.install_done_signal.connect(self._on_wda_install_finished)
 
     def _on_power_save_toggled(self, checked: bool) -> None:
         fps = 12 if checked else 45
@@ -463,20 +466,108 @@ class MainWindow(QMainWindow):
             self._scenario = Scenario(id=1, name="新腳本", version=21, screen_width=w, screen_height=h)
         return self._scenario
 
+    def _choose_usb_device(self, devices: list[ConnectedDevice]) -> Optional[ConnectedDevice]:
+        if len(devices) == 1:
+            return devices[0]
+        labels = [f"{d.name} ({d.udid})" for d in devices]
+        choice, ok = QInputDialog.getItem(
+            self, "選擇要連線的 USB iPhone", "偵測到多支 USB iPhone，請選擇：", labels, 0, False
+        )
+        if not ok or not choice:
+            return None
+        return devices[labels.index(choice)]
+
+    def _choose_wifi_device(self, wifi_devs: list[tuple[str, str]]) -> Optional[tuple[str, str]]:
+        if len(wifi_devs) == 1:
+            return wifi_devs[0]
+        labels = [f"Wi-Fi {ip} (UDID: {udid})" for udid, ip in wifi_devs]
+        choice, ok = QInputDialog.getItem(
+            self, "選擇要連線的 Wi-Fi iPhone", "偵測到多支 Wi-Fi iPhone，請選擇：", labels, 0, False
+        )
+        if not ok or not choice:
+            return None
+        return wifi_devs[labels.index(choice)]
+
+    def _start_wda_install(self, device: ConnectedDevice, auto_connect_after: bool = False) -> None:
+        ipa_path = self._connector.find_wda_ipa()
+        if ipa_path is None:
+            picked, _ = QFileDialog.getOpenFileName(
+                self, "選擇 WebDriverAgentRunner-Runner.ipa", str(Path.home()), "IPA / ZIP (*.ipa *.zip)"
+            )
+            if not picked:
+                return
+            ipa_path = Path(picked)
+
+        self.btn_connect.setEnabled(False)
+        self.btn_usb_check.setEnabled(False)
+        self.status_label.setText(f"正在為 {device.name} 簽名並安裝 WDA...")
+        self._append_log(f"正在為「{device.name}」簽名並安裝 WDA（首次可能需要 1~2 分鐘）...")
+
+        def _worker() -> None:
+            ok, output = self._connector.install_wda(device.udid, ipa_path)
+            self._bridge.install_done_signal.emit(ok, output, device if auto_connect_after else None)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_wda_install_finished(
+        self, ok: bool, output: str, connect_device: Optional[ConnectedDevice]
+    ) -> None:
+        self.btn_connect.setEnabled(True)
+        self.btn_usb_check.setEnabled(True)
+        if not ok:
+            self.status_label.setText("WDA 安裝失敗")
+            QMessageBox.warning(
+                self,
+                "WDA 安裝失敗",
+                f"無法自動安裝 WDA，請確認已登入 Apple ID 或網路連線正常：\n\n{output[-600:]}",
+            )
+            return
+        self._append_log("✓ WDA 安裝完成！請確認手機「設定 → 一般 → VPN 與裝置管理」已信任開發者憑證。")
+        QMessageBox.information(
+            self,
+            "WDA 安裝完成",
+            "已成功簽名並安裝 WDA 到手機！\n如果是第一次安裝，請到手機「設定 → 一般 → VPN 與裝置管理」信任你的開發者憑證。",
+        )
+        if connect_device is not None:
+            self._on_connect()
+
+    def _maybe_offer_wda_install(self, device: ConnectedDevice, auto_connect_after: bool = False) -> bool:
+        """Return True if WDA is already installed; otherwise offer one-click UI install and return False."""
+        if self._connector.has_wda_installed(device.udid):
+            return True
+        ans = QMessageBox.question(
+            self,
+            "尚未安裝 WDA",
+            f"偵測到「{device.name}」尚未安裝 WebDriverAgent (WDA)。\n是否立即由系統自動簽名並安裝到這支手機？",
+        )
+        if ans == QMessageBox.StandardButton.Yes:
+            self._start_wda_install(device, auto_connect_after=auto_connect_after)
+        return False
+
     def _on_usb_check(self) -> None:
         devices = self._connector.list_devices()
-        if not devices:
+        wifi_devs = self._connector.discover_wifi_devices()
+        if not devices and not wifi_devs:
             QMessageBox.information(
                 self,
-                "USB 裝置檢查",
-                "未偵測到 USB 連線的 iPhone。\n請確認已插線、解鎖手機並點擊「信任這台電腦」。",
+                "裝置檢查",
+                "未偵測到 USB 或 Wi-Fi 連線的 iPhone。\n請確認已插線、解鎖手機並點擊「信任這台電腦」。",
             )
             return
         lines = []
         for d in devices:
-            cmds = "\n  ".join(self._connector.build_wda_launch_commands(d))
-            lines.append(f"裝置：{d.name} ({d.product_type}, iOS {d.ios_version})\nUDID：{d.udid}\n啟動指令：\n  {cmds}")
+            wda_ok = "已安裝" if self._connector.has_wda_installed(d.udid) else "尚未安裝"
+            lines.append(
+                f"【USB】{d.name} ({d.product_type}, iOS {d.ios_version})\n"
+                f"UDID：{d.udid}\nWDA 狀態：{wda_ok}"
+            )
+        for udid, ip in wifi_devs:
+            lines.append(f"【Wi-Fi】IP：{ip}\nUDID：{udid}")
         QMessageBox.information(self, "已偵測到 iOS 裝置", "\n\n".join(lines))
+        for d in devices:
+            if not self._connector.has_wda_installed(d.udid):
+                self._maybe_offer_wda_install(d, auto_connect_after=False)
+                break
 
     def _on_connect(self) -> None:
         self._preview_timer.stop()
@@ -493,35 +584,57 @@ class MainWindow(QMainWindow):
             return
 
         mode_idx = self.mode_combo.currentIndex()
+        selected_usb: Optional[ConnectedDevice] = None
+        selected_wifi: Optional[tuple[str, str]] = None
+
+        if mode_idx == 1:
+            wifi_devs = self._connector.discover_wifi_devices()
+            if not wifi_devs:
+                QMessageBox.warning(
+                    self,
+                    "找不到 Wi-Fi 裝置",
+                    "未從 tunneld 偵測到 Wi-Fi 連線的 iPhone。\n"
+                    "新手機請先插一次 USB 線按「連線裝置」（系統會自動開啟 Wi-Fi 權限），之後即可拔線改用 Wi-Fi。",
+                )
+                return
+            selected_wifi = self._choose_wifi_device(wifi_devs)
+            if selected_wifi is None:
+                return
+        else:
+            devices = self._connector.list_devices()
+            if not devices:
+                QMessageBox.warning(
+                    self,
+                    "找不到 USB 裝置",
+                    "未偵測到 USB 連線的 iPhone。\n請確認已插線、解鎖手機並點擊「信任這台電腦」。",
+                )
+                return
+            selected_usb = self._choose_usb_device(devices)
+            if selected_usb is None:
+                return
+            if not self._maybe_offer_wda_install(selected_usb, auto_connect_after=True):
+                return
+
         self.btn_connect.setEnabled(False)
-        self.status_label.setText("正在連線與喚醒 WDA...")
-        self._append_log("正在背景連線並確認 WDA 狀態...")
+        self.status_label.setText("正在自動準備裝置並喚醒 WDA...")
+        self._append_log("正在背景自動配對、確認 Wi-Fi 權限、掛載映像檔並啟動 WDA...")
 
         def _connect_worker() -> None:
             try:
-                wifi_dev = None
-                devices = []
-                if mode_idx == 1:
-                    wifi_dev = self._connector.discover_wifi_device()
-                    if not wifi_dev:
-                        self._bridge.connect_done_signal.emit(
-                            None,
-                            "",
-                            "未從 tunneld 偵測到 Wi-Fi 連線的 iPhone。\n請確認手機已解鎖並連上同一個 Wi-Fi。",
-                        )
-                        return
-                    udid, ip = wifi_dev
+                if mode_idx == 1 and selected_wifi is not None:
+                    udid, ip = selected_wifi
                     self._connector.ensure_wifi_wda_running(udid, ip)
                     base_url = f"http://{ip}:8100"
                     mjpeg_url = f"http://{ip}:9100"
                     mode_tag = f"Wi-Fi {ip}"
-                else:
-                    devices = self._connector.list_devices()
-                    if devices:
-                        self._connector.ensure_wda_running(devices[0])
+                elif selected_usb is not None:
+                    self._connector.prepare_usb_device(selected_usb.udid, selected_usb.is_ios17_plus)
+                    self._connector.ensure_wda_running(selected_usb)
                     base_url = "http://127.0.0.1:8100"
                     mjpeg_url = "http://127.0.0.1:9100"
-                    mode_tag = "USB"
+                    mode_tag = f"USB {selected_usb.name}"
+                else:
+                    raise RuntimeError("未選擇裝置")
 
                 client = WDAClient(base_url=base_url, mjpeg_url=mjpeg_url)
                 try:
@@ -530,10 +643,12 @@ class MainWindow(QMainWindow):
                     err_text = str(first_exc)
                     if any(k in err_text for k in ("Not authorized", "Code=41", "HTTP 500", "HTTP 404")):
                         self._bridge.info_signal.emit("🔄 授權已失效，正在強制重啟 WDA 重新取得授權...")
-                        if mode_idx == 1 and wifi_dev:
-                            self._connector.ensure_wifi_wda_running(wifi_dev[0], wifi_dev[1], force_restart=True)
-                        elif devices:
-                            self._connector.ensure_wda_running(devices[0], force_restart=True)
+                        if mode_idx == 1 and selected_wifi is not None:
+                            self._connector.ensure_wifi_wda_running(
+                                selected_wifi[0], selected_wifi[1], force_restart=True
+                            )
+                        elif selected_usb is not None:
+                            self._connector.ensure_wda_running(selected_usb, force_restart=True)
                         client.connect()
                     else:
                         raise

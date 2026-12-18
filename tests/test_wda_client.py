@@ -211,3 +211,71 @@ def test_wda_client_active_app_bundle_id_and_failsafe() -> None:
     assert client.active_app_bundle_id(max_age_s=0.0) is None
 
 
+def test_ios_connector_list_devices_handles_async_api(monkeypatch) -> None:
+    import sys
+    import types
+    from ios_klickr.device.ios_connector import IOSConnector
+
+    class _FakeUsbDev:
+        connection_type = "USB"
+        serial = "UDID-ASYNC-1"
+
+    class _FakeLockdown:
+        all_values = {
+            "DeviceName": "Test iPhone",
+            "ProductType": "iPhone12,1",
+            "ProductVersion": "26.6.1",
+        }
+
+    async def _async_list_devices():
+        return [_FakeUsbDev()]
+
+    async def _async_create_using_usbmux(serial: str):
+        assert serial == "UDID-ASYNC-1"
+        return _FakeLockdown()
+
+    fake_usbmux = types.ModuleType("pymobiledevice3.usbmux")
+    fake_usbmux.list_devices = _async_list_devices  # type: ignore[attr-defined]
+    fake_lockdown = types.ModuleType("pymobiledevice3.lockdown")
+    fake_lockdown.create_using_usbmux = _async_create_using_usbmux  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pymobiledevice3.usbmux", fake_usbmux)
+    monkeypatch.setitem(sys.modules, "pymobiledevice3.lockdown", fake_lockdown)
+
+    devs = IOSConnector().list_devices()
+    assert len(devs) == 1
+    assert devs[0].udid == "UDID-ASYNC-1"
+    assert devs[0].name == "Test iPhone"
+
+
+def test_ios_connector_discover_multiple_wifi_devices_and_prepare_usb(monkeypatch) -> None:
+    from ios_klickr.device.ios_connector import IOSConnector
+
+    class _FakeResp:
+        def json(self):
+            return {
+                "UDID-1": [{"interface": "mobdev2-UDID-1-10.10.52.64"}],
+                "UDID-2": [{"interface": "mobdev2-UDID-2-10.10.52.88"}],
+            }
+
+    monkeypatch.setattr("ios_klickr.device.ios_connector.requests.get", lambda *a, **kw: _FakeResp())
+    conn = IOSConnector()
+    assert conn.discover_wifi_devices() == [("UDID-1", "10.10.52.64"), ("UDID-2", "10.10.52.88")]
+
+    ran_cmds: list[list[str]] = []
+
+    def _fake_run(cmd, **kwargs):
+        ran_cmds.append(cmd)
+        if "mounter" in cmd and "list" in cmd:
+            return type("R", (), {"stdout": "[]", "stderr": "", "returncode": 0})()
+        return type("R", (), {"stdout": "com.facebook.WebDriverAgentRunner.xctrunner.TEST", "stderr": "", "returncode": 0})()
+
+    monkeypatch.setattr("ios_klickr.device.ios_connector.subprocess.run", _fake_run)
+    monkeypatch.setattr(conn, "_wait_usb_tunnel", lambda udid, timeout_s=5.0: True)
+
+    conn.prepare_usb_device("UDID-2", is_ios17_plus=True)
+    assert any("wifi-connections" in c and "on" in c for c in ran_cmds)
+    assert any("auto-mount" in c for c in ran_cmds)
+    assert conn.has_wda_installed("UDID-2") is True
+
+
+
