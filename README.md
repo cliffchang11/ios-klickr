@@ -47,8 +47,10 @@ cd /home/cliff/Desktop/MHN/Click
 3. 在 Windows 電腦先安裝官方 **iTunes**（提供 Apple USB 驅動），並用 **Sideloadly** 將 `WebDriverAgentRunner-Runner.ipa` 簽名安裝到 iPhone。
 4. 右鍵以 **「系統管理員身分」** 執行 `start_windows.bat`（供 `tunneld` 建立開發者通道），接著視窗內點 **「連線裝置」** 即可。
 
-### 方式 B：Windows 直接以 Python 執行
-安裝好 Python 3.10+ 與 iTunes 後，雙擊 `start_windows.bat`（或右鍵以系統管理員身分執行）即可自動建立環境並啟動。
+### 方式 B：Windows 直接以 Python 執行（可安裝成桌面／開始功能表 App）
+1. 安裝好 Python 3.10+（勾選 `Add python.exe to PATH`）與 iTunes。
+2. 雙擊 `install_windows_app.bat` 即可沿用本機 `.venv` 自動產生 App 圖示並建立 **桌面** 與 **開始功能表** 的 `iOS Klick'r` 捷徑（啟動無黑視窗，且關閉主視窗時自動收掉背景 `tunneld`）。
+3. 若想移除捷徑可雙擊 `uninstall_windows_app.bat`；若需要檢視終端機輸出除錯，可改執行 `start_windows.bat`。
 
 ## 5. 執行自動化測試
 ```bash

@@ -90,7 +90,7 @@ class BatchSimulator:
         i = 0
         while i < len(lines):
             raw = lines[i].strip()
-            if not raw or raw.upper().startswith("REM ") or raw.lower() in {
+            if not raw or raw.upper().startswith("REM ") or raw.startswith(":") or raw.lower() in {
                 "@echo off",
                 "setlocal enableextensions",
             }:
@@ -104,6 +104,15 @@ class BatchSimulator:
                 expanded_block = [self._expand(ln, res.env, errorlevel) for ln in block]
                 if self._eval_condition(cond, res.env, errorlevel):
                     exited, errorlevel = self._exec_lines(expanded_block, res, errorlevel)
+                    if isinstance(exited, tuple) and exited[0] == "GOTO":
+                        target = f":{exited[1]}"
+                        for j, ln in enumerate(lines):
+                            if ln.strip().lower() == target:
+                                i = j + 1
+                                break
+                        else:
+                            return exited, errorlevel
+                        continue
                     if exited is not None:
                         return exited, errorlevel
                 i = next_i
@@ -111,6 +120,13 @@ class BatchSimulator:
 
             line = self._expand(raw, res.env, errorlevel)
             low = line.lower()
+
+            goto_match = re.match(r"^if\s+(.+?)\s+goto\s+:?(\w+)$", line, flags=re.IGNORECASE)
+            if goto_match:
+                if self._eval_condition(goto_match.group(1), res.env, errorlevel):
+                    return ("GOTO", goto_match.group(2).lower()), errorlevel
+                i += 1
+                continue
 
             if low.startswith("cd /d "):
                 res.commands.append(line)
