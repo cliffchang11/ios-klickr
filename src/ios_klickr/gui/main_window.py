@@ -9,11 +9,13 @@ from typing import Optional
 
 import numpy as np
 from PySide6.QtCore import Qt, QObject, QTimer, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QAction, QColor, QPixmap
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QFileDialog,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QInputDialog,
@@ -22,11 +24,13 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
     QSpinBox,
     QSplitter,
+    QTabWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -42,6 +46,34 @@ from ..script_loader import export_klickr_zip, load_klickr_zip
 from . import scenario_ops
 from .screen_canvas import InteractionMode, ScreenCanvas
 from .theme import APP_STYLESHEET, FlowLayout
+
+
+class DraggableEventList(QListWidget):
+    """QListWidget supporting internal drag-and-drop reordering with event-ID emission."""
+
+    reordered = Signal(list, int)  # (ordered_event_ids, selected_row)
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.setDragDropOverwriteMode(False)
+
+    def dropEvent(self, event) -> None:  # noqa: N802, ANN001
+        super().dropEvent(event)
+        ordered_ids: list[int] = []
+        for row in range(self.count()):
+            item = self.item(row)
+            if item is not None:
+                eid = item.data(Qt.ItemDataRole.UserRole)
+                if eid is not None:
+                    ordered_ids.append(int(eid))
+        if ordered_ids:
+            self.reordered.emit(ordered_ids, self.currentRow())
 
 
 class _WorkerBridge(QObject):
@@ -80,6 +112,8 @@ class MainWindow(QMainWindow):
         self._last_preview_ts: float = 0.0
         self._last_search_area: Rect = Rect(368, 1061, 992, 1743)
         self._consecutive_errors: int = 0
+        self._trigger_count: int = 0
+        self._log_collapsed: bool = False
 
         self._bridge = _WorkerBridge()
         self._bridge.step_signal.connect(self._on_step_report)
@@ -102,60 +136,95 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._auto_load_last_scenario()
 
+    def _make_toolbar_divider(self) -> QFrame:
+        div = QFrame()
+        div.setObjectName("toolbarDivider")
+        div.setFixedSize(1, 22)
+        return div
+
     def _build_ui(self) -> None:
         self.setStyleSheet(APP_STYLESHEET)
         root = QWidget()
+        root.setObjectName("rootWidget")
         self.setCentralWidget(root)
         main_layout = QVBoxLayout(root)
         main_layout.setContentsMargins(10, 10, 10, 10)
         main_layout.setSpacing(8)
 
-        # Top responsive toolbar (wraps cleanly on narrow windows)
-        toolbar = FlowLayout(margin=0, h_spacing=6, v_spacing=6)
+        # Top commercial 3-group toolbar inside rounded bar container
+        self.toolbar_bar = QFrame()
+        self.toolbar_bar.setObjectName("toolbarBar")
+        toolbar = FlowLayout(self.toolbar_bar, margin=8, h_spacing=8, v_spacing=6)
+
+        # Group 1: Device connection
         self.mode_combo = QComboBox()
         self.mode_combo.addItems(["iPhone (USB WDA)", "iPhone (Wi-Fi WDA)", "模擬裝置 (Mock 1179x2556)"])
-        self.btn_usb_check = QPushButton("檢查 USB / WDA")
         self.btn_connect = QPushButton("連線裝置")
         self.btn_connect.setObjectName("primaryBtn")
-        self.btn_refresh = QPushButton("刷新畫面")
-        self.btn_import = QPushButton("匯入 Klick'r (.zip)")
-        self.btn_save = QPushButton("💾 儲存(覆寫)")
-        self.btn_export = QPushButton("另存 (.zip)")
+
+        # Group 2: Execution & Script menu
+        self._div_exec = self._make_toolbar_divider()
         self.btn_run = QPushButton("▶ 開始執行")
         self.btn_run.setObjectName("runBtn")
         self.btn_stop = QPushButton("■ 停止")
         self.btn_stop.setObjectName("stopBtn")
         self.btn_stop.setEnabled(False)
-        self.btn_power_save = QPushButton("🔋 省電(12FPS)")
-        self.btn_power_save.setCheckable(True)
-        self.btn_remote_ctrl = QPushButton("🖱 滑鼠控手機")
-        self.btn_remote_ctrl.setCheckable(True)
+
+        self.btn_script_menu = QPushButton("📂 腳本")
+        self.script_menu = QMenu(self)
+        self.act_import = QAction("匯入 Klick'r (.zip)...", self)
+        self.act_save = QAction("💾 儲存 (覆寫目前腳本)", self)
+        self.act_export = QAction("另存新檔 (.zip)...", self)
+        self.script_menu.addAction(self.act_import)
+        self.script_menu.addSeparator()
+        self.script_menu.addAction(self.act_save)
+        self.script_menu.addAction(self.act_export)
+        self.btn_script_menu.setMenu(self.script_menu)
+
+        # Group 3: Guard / Power / Control / View toggles & More menu
+        self._div_toggles = self._make_toolbar_divider()
         self.btn_mhn_guard = QPushButton("🔒 僅限 MHN")
         self.btn_mhn_guard.setCheckable(True)
         self.btn_mhn_guard.setChecked(True)
         self.btn_mhn_guard.setToolTip("只允許在 MHN 前景執行自動點擊，並避開頂部 12% 通知橫幅區（手動滑鼠操作不受限）")
-        self.btn_toggle_preview = QPushButton("👁 隱藏畫面")
+        self.btn_power_save = QPushButton("🔋 省電")
+        self.btn_power_save.setCheckable(True)
+        self.btn_power_save.setToolTip("切換為 12 FPS 省電預覽串流，降低手機發熱且不影響點擊")
+        self.btn_remote_ctrl = QPushButton("🖱 滑鼠控")
+        self.btn_remote_ctrl.setCheckable(True)
+        self.btn_remote_ctrl.setToolTip("開啟後可在左側畫面直接左鍵點擊或拖曳操控手機")
         self.btn_toggle_panel = QPushButton("◧ 收合編輯")
+        self.btn_toggle_panel.setToolTip("收合右側編輯區，切換為精簡掛機視窗")
+
+        self.btn_more_menu = QPushButton("⋯ 更多")
+        self.more_menu = QMenu(self)
+        self.act_usb_check = QAction("檢查 USB / WDA 狀態", self)
+        self.act_refresh = QAction("🔄 強制刷新畫面", self)
+        self.act_toggle_preview = QAction("👁 隱藏畫面預覽", self)
+        self.more_menu.addAction(self.act_usb_check)
+        self.more_menu.addAction(self.act_refresh)
+        self.more_menu.addSeparator()
+        self.more_menu.addAction(self.act_toggle_preview)
+        self.btn_more_menu.setMenu(self.more_menu)
 
         for w in (
             self.mode_combo,
-            self.btn_usb_check,
             self.btn_connect,
-            self.btn_refresh,
-            self.btn_import,
-            self.btn_save,
-            self.btn_export,
+            self._div_exec,
             self.btn_run,
             self.btn_stop,
+            self.btn_script_menu,
+            self._div_toggles,
+            self.btn_mhn_guard,
             self.btn_power_save,
             self.btn_remote_ctrl,
-            self.btn_mhn_guard,
-            self.btn_toggle_preview,
             self.btn_toggle_panel,
+            self.btn_more_menu,
         ):
             toolbar.addWidget(w)
-        main_layout.addLayout(toolbar)
+        main_layout.addWidget(self.toolbar_bar)
 
+        # Main workspace splitter (Left: iPhone live screen, Right: 3-zone editor)
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         main_layout.addWidget(self.splitter, stretch=1)
 
@@ -166,38 +235,55 @@ class MainWindow(QMainWindow):
         left_layout.setContentsMargins(2, 2, 2, 2)
         left_layout.setSpacing(6)
         self.canvas = ScreenCanvas()
-        self.status_label = QLabel("尚未連線")
-        self.status_label.setObjectName("statusBarLabel")
-        self.status_label.setWordWrap(True)
         left_layout.addWidget(self.canvas, stretch=1)
-        left_layout.addWidget(self.status_label)
         self.splitter.addWidget(self.left_box)
 
-        # Right editor & logs wrapped in QScrollArea for RWD
+        # Right 3-zone editor (Top: Events, Mid: Condition/Action Tabs, Bottom: Collapsible Log)
         self.right_box = QWidget()
+        self.right_box.setObjectName("rightBox")
         self.right_box.setMinimumWidth(0)
         right_layout = QVBoxLayout(self.right_box)
         right_layout.setContentsMargins(4, 2, 4, 2)
         right_layout.setSpacing(8)
 
-        right_layout.addWidget(self._build_event_group(), stretch=2)
-        right_layout.addWidget(self._build_condition_group())
-        right_layout.addWidget(self._build_action_group())
+        self.right_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.right_splitter.addWidget(self._build_event_group())
 
-        log_group = QGroupBox("即時偵錯日誌")
-        log_layout = QVBoxLayout(log_group)
-        self.log_view = QTextEdit()
-        self.log_view.setReadOnly(True)
-        self.log_view.setMinimumHeight(90)
-        log_layout.addWidget(self.log_view)
-        right_layout.addWidget(log_group, stretch=1)
+        self.detail_tabs = QTabWidget()
+        self.detail_tabs.addTab(self._build_condition_panel(), "條件設定 (0)")
+        self.detail_tabs.addTab(self._build_action_panel(), "動作設定 (0)")
+        self.right_splitter.addWidget(self.detail_tabs)
+        self.right_splitter.addWidget(self._build_log_panel())
+        self.right_splitter.setStretchFactor(0, 3)
+        self.right_splitter.setStretchFactor(1, 2)
+        self.right_splitter.setStretchFactor(2, 1)
+        self.right_splitter.setSizes([310, 220, 140])
+        right_layout.addWidget(self.right_splitter, stretch=1)
 
         self.right_scroll = QScrollArea()
         self.right_scroll.setWidgetResizable(True)
         self.right_scroll.setMinimumWidth(0)
         self.right_scroll.setWidget(self.right_box)
         self.splitter.addWidget(self.right_scroll)
-        self.splitter.setSizes([480, 800])
+        self.splitter.setSizes([460, 820])
+
+        # Bottom commercial status dashboard bar
+        self.footer_bar = QFrame()
+        self.footer_bar.setObjectName("footerStatusBar")
+        footer_layout = QHBoxLayout(self.footer_bar)
+        footer_layout.setContentsMargins(10, 5, 10, 5)
+        footer_layout.setSpacing(10)
+        self.status_label = QLabel("● 尚未連線")
+        self.status_label.setObjectName("statusBarLabel")
+        self.script_status_label = QLabel("📄 尚未載入腳本")
+        self.script_status_label.setObjectName("scriptStatusLabel")
+        self.trigger_count_label = QLabel("⚡ 觸發 0 次")
+        self.trigger_count_label.setObjectName("triggerCountLabel")
+        footer_layout.addWidget(self.status_label, stretch=1)
+        footer_layout.addWidget(self.script_status_label)
+        footer_layout.addWidget(self.trigger_count_label)
+        main_layout.addWidget(self.footer_bar)
+
         self._expanded_width = 1280
         self._expanded_height = 840
         self._panel_collapsed = False
@@ -206,9 +292,23 @@ class MainWindow(QMainWindow):
 
         self._connect_signals()
 
-    def _build_event_group(self) -> QGroupBox:
-        ev_group = QGroupBox("事件列表（依優先順序由上而下）")
-        ev_layout = QVBoxLayout(ev_group)
+    def _build_event_group(self) -> QFrame:
+        ev_card = QFrame()
+        ev_card.setObjectName("cardPanel")
+        ev_layout = QVBoxLayout(ev_card)
+        ev_layout.setContentsMargins(10, 8, 10, 10)
+        ev_layout.setSpacing(8)
+
+        ev_header = QHBoxLayout()
+        ev_header.setSpacing(8)
+        ev_title = QLabel("事件列表")
+        ev_title.setObjectName("sectionTitle")
+        ev_hint = QLabel("拖曳調整優先順序 · 雙擊切換啟用 / 停用")
+        ev_hint.setObjectName("mutedHint")
+        ev_header.addWidget(ev_title)
+        ev_header.addWidget(ev_hint)
+        ev_header.addStretch(1)
+        ev_layout.addLayout(ev_header)
 
         ev_btns = FlowLayout(margin=0, h_spacing=6, v_spacing=6)
         self.btn_ev_add = QPushButton("＋ 新增事件")
@@ -230,20 +330,21 @@ class MainWindow(QMainWindow):
             ev_btns.addWidget(b)
         ev_layout.addLayout(ev_btns)
 
-        self.event_list = QListWidget()
-        self.event_list.setToolTip("雙擊任一事件可快速切換「啟用 / 停用」")
-        ev_layout.addWidget(self.event_list)
+        self.event_list = DraggableEventList()
+        self.event_list.setToolTip("直接拖曳可調整優先順序；雙擊任一事件可快速切換「啟用 / 停用」")
+        ev_layout.addWidget(self.event_list, stretch=1)
 
-        ev_props = FlowLayout(margin=0, h_spacing=6, v_spacing=6)
+        ev_props = FlowLayout(margin=0, h_spacing=8, v_spacing=6)
         ev_props.addWidget(QLabel("事件名稱:"))
         self.ev_name_edit = QLineEdit()
-        self.ev_name_edit.setMinimumWidth(140)
+        self.ev_name_edit.setMinimumWidth(145)
         self.ev_name_edit.setPlaceholderText("輸入事件名稱")
         self.ev_op_combo = QComboBox()
         self.ev_op_combo.addItems(["全部條件 (AND)", "任一條件 (OR)"])
         self.ev_cooldown_spin = QSpinBox()
         self.ev_cooldown_spin.setRange(0, 600000)
         self.ev_cooldown_spin.setSingleStep(100)
+        self.ev_cooldown_spin.setMinimumWidth(86)
         self.ev_keep_chk = QCheckBox("觸發後繼續偵測")
         ev_props.addWidget(self.ev_name_edit)
         ev_props.addWidget(self.ev_op_combo)
@@ -251,12 +352,14 @@ class MainWindow(QMainWindow):
         ev_props.addWidget(self.ev_cooldown_spin)
         ev_props.addWidget(self.ev_keep_chk)
         ev_layout.addLayout(ev_props)
-        return ev_group
+        return ev_card
 
-    def _build_condition_group(self) -> QGroupBox:
-        cond_group = QGroupBox("條件設定")
-        cond_layout = QVBoxLayout(cond_group)
-        cond_layout.setSpacing(8)
+    def _build_condition_panel(self) -> QWidget:
+        panel = QWidget()
+        panel.setObjectName("detailTabPanel")
+        cond_layout = QVBoxLayout(panel)
+        cond_layout.setContentsMargins(4, 4, 4, 4)
+        cond_layout.setSpacing(10)
 
         cond_top = QHBoxLayout()
         cond_top.setSpacing(6)
@@ -280,23 +383,26 @@ class MainWindow(QMainWindow):
         cond_layout.addLayout(cond_top)
 
         cond_body = QHBoxLayout()
-        cond_body.setSpacing(10)
+        cond_body.setSpacing(12)
         self.cond_thumb = QLabel("無條件縮圖")
-        self.cond_thumb.setFixedSize(76, 76)
+        self.cond_thumb.setFixedSize(82, 82)
         self.cond_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.cond_thumb.setStyleSheet("background-color: #0F141C; border: 1px solid #2E3A4E; border-radius: 8px;")
-        cond_body.addWidget(self.cond_thumb)
+        self.cond_thumb.setStyleSheet(
+            "background-color: #0C121B; border: 1px solid #2B384C; border-radius: 8px; color: #64748B;"
+        )
+        cond_body.addWidget(self.cond_thumb, alignment=Qt.AlignmentFlag.AlignTop)
 
         cond_fields = QVBoxLayout()
-        cond_fields.setSpacing(6)
-        cond_ctrl = FlowLayout(margin=0, h_spacing=6, v_spacing=6)
+        cond_fields.setSpacing(8)
+        cond_ctrl = FlowLayout(margin=0, h_spacing=8, v_spacing=6)
         self.cond_name_edit = QLineEdit()
-        self.cond_name_edit.setMinimumWidth(120)
+        self.cond_name_edit.setMinimumWidth(130)
         self.cond_name_edit.setPlaceholderText("條件名稱")
         self.cond_should_combo = QComboBox()
         self.cond_should_combo.addItems(["出現時觸發", "消失時觸發"])
         self.threshold_spin = QSpinBox()
         self.threshold_spin.setRange(0, 100)
+        self.threshold_spin.setMinimumWidth(72)
         self.btn_recapture = QPushButton("📷 重拍圖片")
         for w in (
             self.cond_name_edit,
@@ -308,7 +414,7 @@ class MainWindow(QMainWindow):
             cond_ctrl.addWidget(w)
         cond_fields.addLayout(cond_ctrl)
 
-        cond_area_row = FlowLayout(margin=0, h_spacing=6, v_spacing=6)
+        cond_area_row = FlowLayout(margin=0, h_spacing=8, v_spacing=6)
         self.det_type_combo = QComboBox()
         self.det_type_combo.addItems(["精確位置 (EXACT)", "全螢幕 (WHOLE)", "指定區域 (IN_AREA)"])
         self.btn_search_area = QPushButton("📐 框選搜尋區域")
@@ -321,14 +427,17 @@ class MainWindow(QMainWindow):
         ):
             cond_area_row.addWidget(w)
         cond_fields.addLayout(cond_area_row)
+        cond_fields.addStretch(1)
         cond_body.addLayout(cond_fields, stretch=1)
-        cond_layout.addLayout(cond_body)
-        return cond_group
+        cond_layout.addLayout(cond_body, stretch=1)
+        return panel
 
-    def _build_action_group(self) -> QGroupBox:
-        act_group = QGroupBox("動作設定")
-        act_layout = QVBoxLayout(act_group)
-        act_layout.setSpacing(8)
+    def _build_action_panel(self) -> QWidget:
+        panel = QWidget()
+        panel.setObjectName("detailTabPanel")
+        act_layout = QVBoxLayout(panel)
+        act_layout.setContentsMargins(4, 4, 4, 4)
+        act_layout.setSpacing(10)
 
         act_top = QHBoxLayout()
         act_top.setSpacing(6)
@@ -365,7 +474,7 @@ class MainWindow(QMainWindow):
             act_manage.addWidget(b)
         act_layout.addLayout(act_manage)
 
-        act_ctrl = FlowLayout(margin=0, h_spacing=6, v_spacing=6)
+        act_ctrl = FlowLayout(margin=0, h_spacing=8, v_spacing=6)
         self.act_click_mode_combo = QComboBox()
         self.act_click_mode_combo.addItems(["點在條件圖上", "點指定座標"])
         self.btn_pick_point = QPushButton("🎯 指定點擊座標")
@@ -374,6 +483,7 @@ class MainWindow(QMainWindow):
         self.act_dur_spin = QSpinBox()
         self.act_dur_spin.setRange(1, 60000)
         self.act_dur_spin.setSingleStep(50)
+        self.act_dur_spin.setMinimumWidth(86)
         self.act_info_label = QLabel("")
         for w in (
             self.act_click_mode_combo,
@@ -385,25 +495,56 @@ class MainWindow(QMainWindow):
         ):
             act_ctrl.addWidget(w)
         act_layout.addLayout(act_ctrl)
-        return act_group
+        act_layout.addStretch(1)
+        return panel
+
+    def _build_log_panel(self) -> QFrame:
+        self.log_panel = QFrame()
+        self.log_panel.setObjectName("cardPanel")
+        log_layout = QVBoxLayout(self.log_panel)
+        log_layout.setContentsMargins(10, 8, 10, 8)
+        log_layout.setSpacing(6)
+
+        header = QHBoxLayout()
+        header.setSpacing(6)
+        title = QLabel("即時偵錯日誌")
+        title.setObjectName("sectionTitle")
+        self.btn_log_clear = QPushButton("🗑 清空")
+        self.btn_log_clear.setObjectName("subtleBtn")
+        self.btn_log_toggle = QPushButton("▾ 收合")
+        self.btn_log_toggle.setObjectName("subtleBtn")
+        header.addWidget(title)
+        header.addStretch(1)
+        header.addWidget(self.btn_log_clear)
+        header.addWidget(self.btn_log_toggle)
+        log_layout.addLayout(header)
+
+        self.log_view = QTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setMinimumHeight(72)
+        log_layout.addWidget(self.log_view, stretch=1)
+        return self.log_panel
 
     def _connect_signals(self) -> None:
-        self.btn_usb_check.clicked.connect(self._on_usb_check)
+        self.act_usb_check.triggered.connect(self._on_usb_check)
         self.btn_connect.clicked.connect(self._on_connect)
-        self.btn_refresh.clicked.connect(self._on_refresh_frame)
-        self.btn_import.clicked.connect(self._on_import_zip)
-        self.btn_save.clicked.connect(self._on_save_zip)
-        self.btn_export.clicked.connect(self._on_export_zip)
+        self.act_refresh.triggered.connect(self._on_refresh_frame)
+        self.act_import.triggered.connect(self._on_import_zip)
+        self.act_save.triggered.connect(self._on_save_zip)
+        self.act_export.triggered.connect(self._on_export_zip)
         self.btn_run.clicked.connect(self._on_start)
         self.btn_stop.clicked.connect(self._on_stop)
         self.btn_power_save.toggled.connect(self._on_power_save_toggled)
         self.btn_remote_ctrl.toggled.connect(self._on_remote_ctrl_toggled)
         self.btn_mhn_guard.toggled.connect(self._on_mhn_guard_toggled)
-        self.btn_toggle_preview.clicked.connect(self._on_toggle_preview)
+        self.act_toggle_preview.triggered.connect(self._on_toggle_preview)
         self.btn_toggle_panel.clicked.connect(self._on_toggle_right_panel)
+        self.btn_log_clear.clicked.connect(self.log_view.clear)
+        self.btn_log_toggle.clicked.connect(self._on_toggle_log_panel)
 
         self.event_list.currentRowChanged.connect(self._on_event_selected)
         self.event_list.itemDoubleClicked.connect(lambda _: self._on_ev_toggle())
+        self.event_list.reordered.connect(self._on_events_reordered)
         self.btn_ev_add.clicked.connect(self._on_ev_add)
         self.btn_ev_dup.clicked.connect(self._on_ev_dup)
         self.btn_ev_toggle.clicked.connect(self._on_ev_toggle)
@@ -492,7 +633,7 @@ class MainWindow(QMainWindow):
             self._preview_timer.stop()
             self.canvas.setVisible(False)
             self.left_box.setVisible(False)
-            self.btn_toggle_preview.setText("👁 顯示畫面")
+            self.act_toggle_preview.setText("👁 顯示畫面預覽")
             if self._panel_collapsed:
                 self.resize(420, 90)
             else:
@@ -500,13 +641,27 @@ class MainWindow(QMainWindow):
         else:
             self.left_box.setVisible(True)
             self.canvas.setVisible(True)
-            self.btn_toggle_preview.setText("👁 隱藏畫面")
+            self.act_toggle_preview.setText("👁 隱藏畫面預覽")
             if isinstance(self._device, WDAClient):
                 self._preview_timer.start()
             if self._panel_collapsed:
                 self.resize(420, self._expanded_height)
             else:
                 self.resize(self._expanded_width, self.height())
+
+    def _on_toggle_log_panel(self) -> None:
+        """Collapse or expand the bottom debug log panel inside right_splitter."""
+        self._log_collapsed = not self._log_collapsed
+        self.log_view.setVisible(not self._log_collapsed)
+        self.btn_log_toggle.setText("▸ 展開" if self._log_collapsed else "▾ 收合")
+        if self._log_collapsed:
+            self.log_panel.setMaximumHeight(42)
+        else:
+            self.log_panel.setMaximumHeight(16777215)
+            sizes = self.right_splitter.sizes()
+            if len(sizes) == 3 and sizes[2] < 100:
+                total = sum(sizes) or 670
+                self.right_splitter.setSizes([int(total * 0.46), int(total * 0.34), max(120, int(total * 0.20))])
 
     def resizeEvent(self, event) -> None:  # type: ignore[override]
         super().resizeEvent(event)
@@ -521,13 +676,20 @@ class MainWindow(QMainWindow):
 
     def _on_toggle_right_panel(self) -> None:
         """Collapse or expand the right editor panel and allow compact window resizing."""
+        compact_hide = (
+            self.mode_combo,
+            self._div_exec,
+            self.btn_script_menu,
+            self._div_toggles,
+            self.btn_power_save,
+        )
         if not self._panel_collapsed:
             self._panel_collapsed = True
             self._expanded_width = max(800, self.width())
             self.right_scroll.setVisible(False)
             self.right_box.setVisible(False)
             self.btn_toggle_panel.setText("◨ 展開編輯")
-            for w in (self.mode_combo, self.btn_usb_check, self.btn_refresh, self.btn_import, self.btn_export, self.btn_power_save):
+            for w in compact_hide:
                 w.setVisible(False)
             if self._preview_hidden:
                 self.resize(420, 90)
@@ -535,7 +697,7 @@ class MainWindow(QMainWindow):
                 self.resize(420, self.height())
         else:
             self._panel_collapsed = False
-            for w in (self.mode_combo, self.btn_usb_check, self.btn_refresh, self.btn_import, self.btn_export, self.btn_power_save):
+            for w in compact_hide:
                 w.setVisible(True)
             self.right_scroll.setVisible(True)
             self.right_box.setVisible(True)
@@ -586,7 +748,7 @@ class MainWindow(QMainWindow):
         self._connected_wifi_dev = selected_wifi
         self._connected_usb_dev = selected_usb
         self.btn_connect.setEnabled(False)
-        self.btn_usb_check.setEnabled(False)
+        self.act_usb_check.setEnabled(False)
         self.status_label.setText(f"正在為 {device.name} 簽名並安裝 WDA...")
         self._append_log(f"正在為「{device.name}」簽名並安裝 WDA（首次可能需要 1~2 分鐘）...")
 
@@ -600,7 +762,7 @@ class MainWindow(QMainWindow):
         self, ok: bool, output: str, connect_device: Optional[ConnectedDevice]
     ) -> None:
         self.btn_connect.setEnabled(True)
-        self.btn_usb_check.setEnabled(True)
+        self.act_usb_check.setEnabled(True)
         if not ok:
             self.status_label.setText("WDA 安裝失敗")
             QMessageBox.warning(
@@ -789,7 +951,7 @@ class MainWindow(QMainWindow):
             return
 
         dev = self._device
-        self.btn_refresh.setEnabled(False)
+        self.act_refresh.setEnabled(False)
 
         def _refresh_worker() -> None:
             try:
@@ -801,7 +963,7 @@ class MainWindow(QMainWindow):
         threading.Thread(target=_refresh_worker, daemon=True).start()
 
     def _on_refresh_finished(self, frame: Optional[np.ndarray], err: str) -> None:
-        self.btn_refresh.setEnabled(True)
+        self.act_refresh.setEnabled(True)
         if err or frame is None:
             self._append_log(f"[錯誤] 刷新畫面失敗：{err}")
             return
@@ -810,11 +972,20 @@ class MainWindow(QMainWindow):
         )
         self.canvas.set_frame(frame)
 
+    def _update_footer_script_label(self) -> None:
+        if self._scenario_path:
+            self.script_status_label.setText(f"📄 {Path(self._scenario_path).name}")
+        elif self._scenario:
+            self.script_status_label.setText(f"📄 {self._scenario.name}")
+        else:
+            self.script_status_label.setText("📄 尚未載入腳本")
+
     def _load_scenario_file(self, path: str, auto: bool = False) -> None:
         target_size = self._device.screen_size if self._device else None
         self._scenario = load_klickr_zip(path, target_screen_size=target_size)
         self._scenario_path = path
         self._save_last_scenario_path(path)
+        self._update_footer_script_label()
         self._populate_events()
         prefix = "已自動載入上次腳本" if auto else "已匯入腳本"
         self._append_log(
@@ -899,19 +1070,28 @@ class MainWindow(QMainWindow):
         export_klickr_zip(self._scenario, path)
         self._scenario_path = path
         self._save_last_scenario_path(path)
+        self._update_footer_script_label()
         self._append_log(f"已另存腳本至 {path}")
 
     def _format_event_label(self, ev: Event) -> str:
         prefix = "✓" if ev.enabled_on_start else "○(忽略)"
-        return f"[{ev.priority}] {prefix} {ev.name} (條件:{len(ev.conditions)}, 動作:{len(ev.actions)})"
+        return f"⋮⋮  [{ev.priority}] {prefix} {ev.name}  (條件:{len(ev.conditions)}, 動作:{len(ev.actions)})"
+
+    def _style_event_item(self, item: QListWidgetItem, ev: Event) -> None:
+        item.setText(self._format_event_label(ev))
+        item.setData(Qt.ItemDataRole.UserRole, ev.id)
+        item.setForeground(QColor("#F1F5F9") if ev.enabled_on_start else QColor("#64748B"))
 
     def _populate_events(self, select_row: int = 0) -> None:
         self.event_list.blockSignals(True)
         self.event_list.clear()
         if self._scenario:
             for ev in self._scenario.events:
-                self.event_list.addItem(QListWidgetItem(self._format_event_label(ev)))
+                item = QListWidgetItem()
+                self._style_event_item(item, ev)
+                self.event_list.addItem(item)
         self.event_list.blockSignals(False)
+        self._update_footer_script_label()
 
         if self._scenario and self._scenario.events:
             row = max(0, min(select_row, len(self._scenario.events) - 1))
@@ -919,6 +1099,21 @@ class MainWindow(QMainWindow):
             self._on_event_selected(row)
         else:
             self._on_event_selected(-1)
+
+    def _on_events_reordered(self, ordered_ids: list[int], selected_row: int) -> None:
+        if not self._scenario:
+            return
+        if scenario_ops.reorder_events_by_ids(self._scenario, ordered_ids):
+            self._populate_events(max(0, selected_row))
+            self._append_log("已透過拖曳調整事件優先順序")
+            self._schedule_autosave()
+
+    def _update_detail_tab_titles(self) -> None:
+        ev = self._current_event()
+        cond_n = len(ev.conditions) if ev else 0
+        act_n = len(ev.actions) if ev else 0
+        self.detail_tabs.setTabText(0, f"條件設定 ({cond_n})")
+        self.detail_tabs.setTabText(1, f"動作設定 ({act_n})")
 
     def _current_event(self) -> Optional[Event]:
         if not self._scenario:
@@ -944,6 +1139,7 @@ class MainWindow(QMainWindow):
 
         self._refresh_cond_combo()
         self._refresh_act_combo()
+        self._update_detail_tab_titles()
 
     def _refresh_cond_combo(self, select_idx: int = 0) -> None:
         self.cond_combo.blockSignals(True)
@@ -954,6 +1150,7 @@ class MainWindow(QMainWindow):
                 flag = "" if c.should_be_detected else "[消失]"
                 self.cond_combo.addItem(f"{flag}{c.name} (#{c.id})")
         self.cond_combo.blockSignals(False)
+        self._update_detail_tab_titles()
         if ev and ev.conditions:
             idx = max(0, min(select_idx, len(ev.conditions) - 1))
             self.cond_combo.setCurrentIndex(idx)
@@ -969,6 +1166,7 @@ class MainWindow(QMainWindow):
             for a in ev.actions:
                 self.act_combo.addItem(f"{a.type}: {a.name} (#{a.id})")
         self.act_combo.blockSignals(False)
+        self._update_detail_tab_titles()
         if ev and ev.actions:
             idx = max(0, min(select_idx, len(ev.actions) - 1))
             self.act_combo.setCurrentIndex(idx)
@@ -982,7 +1180,8 @@ class MainWindow(QMainWindow):
         if ev and row >= 0:
             item = self.event_list.item(row)
             if item:
-                item.setText(self._format_event_label(ev))
+                self._style_event_item(item, ev)
+        self._update_detail_tab_titles()
 
     def _on_ev_add(self) -> None:
         sc = self._ensure_scenario()
@@ -1410,6 +1609,8 @@ class MainWindow(QMainWindow):
             self._scenario, self._device, self._build_executor_config()
         )
         self._consecutive_errors = 0
+        self._trigger_count = 0
+        self.trigger_count_label.setText("⚡ 觸發 0 次")
         self.btn_run.setEnabled(False)
         self.btn_stop.setEnabled(True)
         self._append_log("開始執行自動化腳本...")
@@ -1474,6 +1675,9 @@ class MainWindow(QMainWindow):
 
     def _on_step_report(self, report: StepReport, frame: np.ndarray) -> None:
         self._consecutive_errors = 0
+        if report.triggered_events:
+            self._trigger_count += len(report.triggered_events)
+            self.trigger_count_label.setText(f"⚡ 觸發 {self._trigger_count} 次")
         if not self._preview_hidden:
             if not isinstance(self._device, WDAClient):
                 self.canvas.set_frame(frame)

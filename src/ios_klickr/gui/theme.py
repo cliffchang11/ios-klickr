@@ -1,79 +1,225 @@
-"""Modern Dark + Ember Orange theme stylesheet and responsive FlowLayout for iOS Klick'r."""
+"""Modern dark-slate + warm-orange design system and vertically centered FlowLayout."""
 
 from __future__ import annotations
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt
-from PySide6.QtWidgets import QLayout, QLayoutItem, QSizePolicy, QWidget
+from PySide6.QtWidgets import QLayout, QLayoutItem, QWidget
+
 
 APP_STYLESHEET = """
-QMainWindow, QWidget {
-    background-color: #0F141C;
+QMainWindow, QDialog {
+    background-color: #0B1018;
     color: #F1F5F9;
-    font-family: "Noto Sans CJK TC", "Microsoft JhengHei", "PingFang TC", "Segoe UI", sans-serif;
+    font-family: "Noto Sans CJK TC", "Microsoft JhengHei UI", "Segoe UI", sans-serif;
     font-size: 13px;
 }
 
-QGroupBox {
-    background-color: #161D29;
-    border: 1px solid #263142;
+QWidget {
+    color: #F1F5F9;
+}
+
+QWidget#rootWidget,
+QWidget#rightBox,
+QScrollArea,
+QScrollArea > QWidget,
+QScrollArea > QWidget > QWidget,
+QSplitter {
+    background-color: #0B1018;
+}
+
+QWidget#detailTabPanel {
+    background-color: #131B28;
+}
+
+QLabel {
+    background-color: transparent;
+    color: #CBD5E1;
+}
+
+/* Top commercial toolbar container */
+QFrame#toolbarBar {
+    background-color: #131A26;
+    border: 1px solid #222E40;
     border-radius: 10px;
-    margin-top: 12px;
-    padding: 12px 10px 10px 10px;
+}
+QFrame#toolbarDivider {
+    background-color: #263348;
+    max-width: 1px;
+    min-width: 1px;
+}
+
+/* Bottom status dashboard bar */
+QFrame#footerStatusBar {
+    background-color: #111824;
+    border: 1px solid #1F2A3B;
+    border-radius: 8px;
+}
+QLabel#statusBarLabel {
+    background-color: transparent;
+    color: #E2E8F0;
     font-weight: 600;
+    font-size: 12px;
+}
+QLabel#scriptStatusLabel {
+    background-color: #182233;
+    border: 1px solid #28364C;
+    border-radius: 6px;
+    padding: 3px 9px;
+    color: #FDBA74;
+    font-size: 12px;
+    font-weight: 600;
+}
+QLabel#triggerCountLabel {
+    background-color: #182233;
+    border: 1px solid #28364C;
+    border-radius: 6px;
+    padding: 3px 9px;
+    color: #6EE7B7;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+/* Cards / GroupBoxes */
+QGroupBox, QFrame#cardPanel {
+    background-color: #131B28;
+    border: 1px solid #233044;
+    border-radius: 10px;
+}
+QGroupBox {
+    margin-top: 12px;
+    padding: 14px 10px 10px 10px;
+    font-weight: 600;
+    color: #FB923C;
 }
 QGroupBox::title {
     subcontrol-origin: margin;
     subcontrol-position: top left;
     left: 12px;
-    padding: 0 6px;
+    padding: 0 7px;
     color: #FB923C;
-    background-color: #161D29;
+    background-color: #131B28;
+}
+
+QLabel#sectionTitle {
+    color: #FB923C;
+    font-weight: 700;
+    font-size: 13px;
+    background-color: transparent;
+}
+QLabel#mutedHint {
+    color: #64748B;
+    font-size: 12px;
+    background-color: transparent;
+}
+
+/* Tabs for Condition / Action detail editor */
+QTabWidget {
+    background-color: #0B1018;
+}
+QTabWidget::pane {
+    background-color: #131B28;
+    border: 1px solid #233044;
+    border-radius: 10px;
+    border-top-left-radius: 0px;
+    padding: 8px;
+    top: -1px;
+}
+QTabBar::tab {
+    background-color: #0E1520;
+    color: #94A3B8;
+    border: 1px solid #233044;
+    border-bottom: 2px solid transparent;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+    padding: 7px 16px;
+    margin-right: 4px;
+    font-weight: 600;
+}
+QTabBar::tab:hover {
+    color: #F1F5F9;
+    background-color: #182233;
+}
+QTabBar::tab:selected {
+    background-color: #131B28;
+    color: #FB923C;
+    border-bottom: 2px solid #F97316;
+}
+
+/* ScrollArea & ScrollBars */
+QScrollArea {
+    background-color: transparent;
+    border: none;
+}
+QScrollBar:vertical {
+    background: #0D131D;
+    width: 8px;
+    border-radius: 4px;
+    margin: 2px;
+}
+QScrollBar::handle:vertical {
+    background: #2C3A50;
+    min-height: 28px;
     border-radius: 4px;
 }
-
-QLabel {
-    background-color: transparent;
-    color: #E2E8F0;
+QScrollBar::handle:vertical:hover {
+    background: #F97316;
 }
-QLabel#statusBarLabel {
-    background-color: #161D29;
-    border: 1px solid #263142;
-    border-radius: 8px;
-    padding: 6px 10px;
-    color: #CBD5E1;
-    font-size: 12px;
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+    height: 0px;
+    width: 0px;
+}
+QScrollBar:horizontal {
+    background: #0D131D;
+    height: 8px;
+    border-radius: 4px;
+    margin: 2px;
+}
+QScrollBar::handle:horizontal {
+    background: #2C3A50;
+    min-width: 28px;
+    border-radius: 4px;
+}
+QScrollBar::handle:horizontal:hover {
+    background: #F97316;
 }
 
+/* Unified Buttons */
 QPushButton {
-    background-color: #1E2736;
+    background-color: #1B2433;
     color: #F1F5F9;
-    border: 1px solid #303D52;
-    border-radius: 8px;
-    padding: 6px 12px;
+    border: 1px solid #2D3B50;
+    border-radius: 7px;
+    padding: 5px 11px;
+    min-height: 20px;
     font-weight: 500;
 }
 QPushButton:hover {
-    background-color: #283447;
+    background-color: #253145;
     border-color: #F97316;
 }
 QPushButton:pressed {
-    background-color: #1A2230;
+    background-color: #17202E;
 }
 QPushButton:disabled {
-    background-color: #141A24;
-    color: #64748B;
-    border-color: #1E2736;
+    background-color: #121822;
+    color: #526178;
+    border-color: #1D2635;
 }
 QPushButton:checked {
     background-color: rgba(249, 115, 22, 0.22);
     color: #FDBA74;
     border: 1px solid #F97316;
-    font-weight: 600;
+}
+QPushButton::menu-indicator {
+    subcontrol-origin: padding;
+    subcontrol-position: right center;
+    right: 6px;
 }
 
 QPushButton#primaryBtn {
     background-color: #F97316;
-    color: #0F141C;
+    color: #0B1018;
     border: 1px solid #FB923C;
     font-weight: 700;
 }
@@ -86,7 +232,7 @@ QPushButton#primaryBtn:pressed {
 
 QPushButton#runBtn {
     background-color: #10B981;
-    color: #06281E;
+    color: #05261C;
     border: 1px solid #34D399;
     font-weight: 700;
 }
@@ -94,9 +240,9 @@ QPushButton#runBtn:hover {
     background-color: #34D399;
 }
 QPushButton#runBtn:disabled {
-    background-color: #142B24;
-    color: #4B7A6B;
-    border-color: #1D3E34;
+    background-color: #132A23;
+    color: #487566;
+    border-color: #1C3D33;
 }
 
 QPushButton#stopBtn {
@@ -109,9 +255,9 @@ QPushButton#stopBtn:hover {
     background-color: #F87171;
 }
 QPushButton#stopBtn:disabled {
-    background-color: #26181C;
-    color: #7A4B52;
-    border-color: #3B2328;
+    background-color: #25171B;
+    color: #774950;
+    border-color: #392227;
 }
 
 QPushButton#dangerBtn {
@@ -124,13 +270,53 @@ QPushButton#dangerBtn:hover {
     color: #FECACA;
 }
 
+QPushButton#subtleBtn {
+    background-color: transparent;
+    border: 1px solid #253246;
+    color: #94A3B8;
+    padding: 3px 9px;
+    min-height: 16px;
+    font-size: 12px;
+}
+QPushButton#subtleBtn:hover {
+    color: #F1F5F9;
+    border-color: #F97316;
+    background-color: #1B2433;
+}
+
+/* Menus */
+QMenu {
+    background-color: #161F2E;
+    color: #F1F5F9;
+    border: 1px solid #2D3B50;
+    border-radius: 8px;
+    padding: 5px;
+}
+QMenu::item {
+    padding: 6px 18px 6px 12px;
+    border-radius: 5px;
+}
+QMenu::item:selected {
+    background-color: rgba(249, 115, 22, 0.24);
+    color: #FFEDD5;
+}
+QMenu::separator {
+    height: 1px;
+    background: #263348;
+    margin: 4px 8px;
+}
+
+/* Unified Inputs (exact height alignment across LineEdit, ComboBox, SpinBox) */
 QComboBox, QLineEdit, QSpinBox {
-    background-color: #0F141C;
+    background-color: #0C121B;
     color: #F8FAFC;
-    border: 1px solid #2E3A4E;
+    border: 1px solid #2B384C;
     border-radius: 7px;
-    padding: 5px 9px;
-    min-height: 20px;
+    padding: 4px 9px;
+    min-height: 22px;
+}
+QComboBox:hover, QLineEdit:hover, QSpinBox:hover {
+    border-color: #3E4F6B;
 }
 QComboBox:focus, QLineEdit:focus, QSpinBox:focus {
     border: 1px solid #F97316;
@@ -140,44 +326,87 @@ QComboBox::drop-down {
     width: 22px;
 }
 QComboBox QAbstractItemView {
-    background-color: #161D29;
+    background-color: #161F2E;
     color: #F1F5F9;
     border: 1px solid #303D52;
     selection-background-color: #F97316;
-    selection-color: #0F141C;
+    selection-color: #0B1018;
 }
 
+QSpinBox {
+    padding-right: 22px;
+}
+QSpinBox::up-button, QSpinBox::down-button {
+    subcontrol-origin: border;
+    width: 18px;
+    background-color: #182233;
+    border-left: 1px solid #2B384C;
+}
+QSpinBox::up-button {
+    subcontrol-position: top right;
+    border-top-right-radius: 6px;
+    border-bottom: 1px solid #2B384C;
+}
+QSpinBox::down-button {
+    subcontrol-position: bottom right;
+    border-bottom-right-radius: 6px;
+}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover {
+    background-color: rgba(249, 115, 22, 0.25);
+}
+QSpinBox::up-arrow {
+    width: 0;
+    height: 0;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-bottom: 5px solid #94A3B8;
+}
+QSpinBox::down-arrow {
+    width: 0;
+    height: 0;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 5px solid #94A3B8;
+}
+
+/* Lists & Logs */
 QListWidget, QTextEdit {
-    background-color: #0F141C;
+    background-color: #0C121B;
     color: #E2E8F0;
-    border: 1px solid #263142;
+    border: 1px solid #233044;
     border-radius: 8px;
     padding: 4px;
 }
 QListWidget::item {
-    padding: 6px 8px;
+    padding: 7px 10px;
     border-radius: 6px;
-    margin: 1px 0;
+    margin: 2px 0;
 }
 QListWidget::item:hover {
-    background-color: #1E2736;
+    background-color: #1A2434;
 }
 QListWidget::item:selected {
-    background-color: rgba(249, 115, 22, 0.24);
+    background-color: rgba(249, 115, 22, 0.22);
     color: #FFEDD5;
     border-left: 3px solid #F97316;
 }
 
+/* Transparent CheckBox (eliminates dark box artifact inside GroupBoxes) */
 QCheckBox {
-    spacing: 6px;
+    background-color: transparent;
+    spacing: 7px;
     color: #E2E8F0;
+    padding: 2px 4px;
 }
 QCheckBox::indicator {
     width: 16px;
     height: 16px;
     border-radius: 4px;
     border: 1px solid #3B4961;
-    background-color: #0F141C;
+    background-color: #0C121B;
+}
+QCheckBox::indicator:hover {
+    border-color: #F97316;
 }
 QCheckBox::indicator:checked {
     background-color: #F97316;
@@ -185,40 +414,25 @@ QCheckBox::indicator:checked {
 }
 
 QSplitter::handle {
-    background-color: #1E2736;
+    background-color: #1B2536;
     border-radius: 2px;
 }
 QSplitter::handle:hover {
     background-color: #F97316;
 }
-
-QScrollArea {
-    background-color: transparent;
-    border: none;
-}
-QScrollBar:vertical {
-    background: #0F141C;
-    width: 8px;
-    border-radius: 4px;
-}
-QScrollBar::handle:vertical {
-    background: #2E3A4E;
-    min-height: 24px;
-    border-radius: 4px;
-}
-QScrollBar::handle:vertical:hover {
-    background: #F97316;
-}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-    height: 0px;
-}
 """
 
 
 class FlowLayout(QLayout):
-    """Responsive Qt layout that wraps child widgets onto new rows as width shrinks."""
+    """Responsive Qt layout that wraps child widgets cleanly and vertically centers each row."""
 
-    def __init__(self, parent: QWidget | None = None, margin: int = 0, h_spacing: int = 6, v_spacing: int = 6) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        margin: int = 0,
+        h_spacing: int = 6,
+        v_spacing: int = 6,
+    ) -> None:
         super().__init__(parent)
         self._items: list[QLayoutItem] = []
         self._h_space = h_spacing
@@ -271,6 +485,14 @@ class FlowLayout(QLayout):
         x = effective.x()
         y = effective.y()
         line_height = 0
+        row_items: list[tuple[QLayoutItem, int, QSize]] = []
+
+        def _flush_row(cur_y: int, row_h: int) -> None:
+            if test_only or not row_items:
+                return
+            for r_item, r_x, r_hint in row_items:
+                offset_y = (row_h - r_hint.height()) // 2
+                r_item.setGeometry(QRect(QPoint(r_x, cur_y + offset_y), r_hint))
 
         for item in self._items:
             wid = item.widget()
@@ -281,14 +503,15 @@ class FlowLayout(QLayout):
             space_y = self._v_space
             next_x = x + hint.width() + space_x
             if next_x - space_x > effective.right() + 1 and line_height > 0:
+                _flush_row(y, line_height)
+                row_items.clear()
                 x = effective.x()
                 y = y + line_height + space_y
                 next_x = x + hint.width() + space_x
                 line_height = 0
-            if not test_only:
-                item.setGeometry(QRect(QPoint(x, y), hint))
+            row_items.append((item, x, hint))
             x = next_x
             line_height = max(line_height, hint.height())
 
+        _flush_row(y, line_height)
         return y + line_height - rect.y() + m.bottom()
-

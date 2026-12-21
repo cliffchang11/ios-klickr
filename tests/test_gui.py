@@ -179,3 +179,101 @@ def test_main_window_rwd_splitter_and_dark_orange_theme() -> None:
     win.close()
 
 
+def test_flow_layout_vertically_centers_row_widgets() -> None:
+    from PySide6.QtWidgets import QCheckBox, QLabel, QLineEdit, QSpinBox, QWidget
+    from ios_klickr.gui.theme import APP_STYLESHEET, FlowLayout
+
+    app = _get_app()
+    host = QWidget()
+    host.setStyleSheet(APP_STYLESHEET)
+    layout = FlowLayout(host, margin=6, h_spacing=8, v_spacing=6)
+    lbl = QLabel("事件名稱:")
+    edit = QLineEdit("進入採集")
+    spin = QSpinBox()
+    chk = QCheckBox("觸發後繼續偵測")
+    for w in (lbl, edit, spin, chk):
+        layout.addWidget(w)
+
+    host.resize(800, 80)
+    host.show()
+    app.processEvents()
+
+    centers = [w.geometry().center().y() for w in (lbl, edit, spin, chk)]
+    assert max(centers) - min(centers) <= 1, f"Row widgets not vertically aligned: {centers}"
+    assert "QCheckBox {\n    background-color: transparent;" in APP_STYLESHEET
+    host.close()
+
+
+def test_event_list_drag_reorder_updates_priority_and_autosaves(tmp_path: Path) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QAbstractItemView
+
+    _get_app()
+    zip_path = tmp_path / "drag.zip"
+    sc = Scenario(id=1, name="DragTest", version=21, screen_width=1179, screen_height=2556)
+    e0 = scenario_ops.add_event(sc, "進入採集")
+    e1 = scenario_ops.add_event(sc, "尖爪")
+    e2 = scenario_ops.add_event(sc, "鬼人化")
+    export_klickr_zip(sc, zip_path)
+
+    win = MainWindow()
+    win._load_scenario_file(str(zip_path), auto=False)
+    assert win.event_list.dragDropMode() == QAbstractItemView.DragDropMode.InternalMove
+    assert win.event_list.item(0).data(Qt.ItemDataRole.UserRole) == e0.id
+    assert win.event_list.item(2).data(Qt.ItemDataRole.UserRole) == e2.id
+
+    # Simulate dragging "鬼人化" (e2) to the top row (row 0)
+    win.event_list.reordered.emit([e2.id, e0.id, e1.id], 0)
+    assert [ev.id for ev in win._scenario.events] == [e2.id, e0.id, e1.id]
+    assert [ev.priority for ev in win._scenario.events] == [0, 1, 2]
+    assert win.event_list.currentRow() == 0
+    assert "[0]" in win.event_list.item(0).text() and "鬼人化" in win.event_list.item(0).text()
+    assert win._autosave_timer.isActive() is True
+    win.close()
+
+    reloaded = load_klickr_zip(zip_path)
+    assert [ev.name for ev in reloaded.events] == ["鬼人化", "進入採集", "尖爪"]
+
+
+def test_commercial_layout_toolbar_menus_tabs_log_and_footer(tmp_path: Path) -> None:
+    from ios_klickr.engine.executor import StepReport
+
+    app = _get_app()
+    sample_zip = _make_gui_zip(tmp_path / "pro_ui.zip")
+    win = MainWindow()
+    win.show()
+    app.processEvents()
+
+    # Toolbar grouped menus expose all secondary actions
+    assert win.btn_script_menu.menu() is win.script_menu
+    assert win.btn_more_menu.menu() is win.more_menu
+    assert len(win.script_menu.actions()) >= 3
+    assert len(win.more_menu.actions()) >= 3
+
+    # Loading scenario updates footer script badge and detail tab counters
+    win._load_scenario_file(str(sample_zip), auto=False)
+    assert "pro_ui.zip" in win.script_status_label.text()
+    assert win.detail_tabs.tabText(0) == "條件設定 (1)"
+    assert win.detail_tabs.tabText(1) == "動作設定 (1)"
+
+    # Collapsible + clearable log panel
+    win._append_log("測試日誌訊息")
+    assert "測試日誌訊息" in win.log_view.toPlainText()
+    win.btn_log_clear.click()
+    assert win.log_view.toPlainText() == ""
+
+    assert win.log_view.isVisible() is True
+    win.btn_log_toggle.click()
+    assert win.log_view.isVisible() is False
+    assert "展開" in win.btn_log_toggle.text()
+    win.btn_log_toggle.click()
+    assert win.log_view.isVisible() is True
+
+    # Trigger counter in footer increments on triggered events
+    rep = StepReport(frame_index=1, triggered_events=["E1"], logs=["[觸發] E1"])
+    win._on_step_report(rep, np.zeros((10, 10, 3), dtype=np.uint8))
+    assert "1 次" in win.trigger_count_label.text()
+    win.close()
+
+
+

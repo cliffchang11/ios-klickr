@@ -111,12 +111,38 @@ def move_event(scenario: Scenario, index: int, delta: int) -> Optional[int]:
     target = index + delta
     if not (0 <= index < len(scenario.events)) or not (0 <= target < len(scenario.events)):
         return None
-    scenario.events[index], scenario.events[target] = (
-        scenario.events[target],
-        scenario.events[index],
-    )
-    reindex_priorities(scenario)
-    return target
+    return reorder_event(scenario, index, target)
+
+
+def reorder_event(scenario: Scenario, src_index: int, dst_index: int) -> Optional[int]:
+    """Move event from src_index to dst_index atomically and normalize priorities."""
+    n = len(scenario.events)
+    if not (0 <= src_index < n) or not (0 <= dst_index < n) or src_index == dst_index:
+        return None
+    reordered = list(scenario.events)
+    ev = reordered.pop(src_index)
+    reordered.insert(dst_index, ev)
+    for idx, item in enumerate(reordered):
+        item.priority = idx
+    scenario.events[:] = reordered
+    return dst_index
+
+
+def reorder_events_by_ids(scenario: Scenario, ordered_ids: list[int]) -> bool:
+    """Atomically reorder scenario.events according to ordered_ids and normalize priorities."""
+    if len(ordered_ids) != len(scenario.events):
+        return False
+    by_id = {ev.id: ev for ev in scenario.events}
+    if set(ordered_ids) != set(by_id.keys()):
+        return False
+    current_ids = [ev.id for ev in scenario.events]
+    if ordered_ids == current_ids:
+        return False
+    reordered = [by_id[eid] for eid in ordered_ids]
+    for idx, item in enumerate(reordered):
+        item.priority = idx
+    scenario.events[:] = reordered
+    return True
 
 
 def add_condition(

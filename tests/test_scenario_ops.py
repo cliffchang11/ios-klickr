@@ -139,3 +139,36 @@ def test_main_window_autosave_on_edit(tmp_path) -> None:
     reloaded = load_klickr_zip(zip_file)
     assert reloaded.events[0].name == "自動儲存後名稱"
 
+
+def test_scenario_ops_drag_reorder_helpers() -> None:
+    sc = Scenario(id=1, name="Order", version=21, screen_width=1179, screen_height=2556)
+    e0 = scenario_ops.add_event(sc, "A")
+    e1 = scenario_ops.add_event(sc, "B")
+    e2 = scenario_ops.add_event(sc, "C")
+    e3 = scenario_ops.add_event(sc, "D")
+
+    # Drag D (index 3) to top (index 0)
+    assert scenario_ops.reorder_event(sc, 3, 0) == 0
+    assert [e.name for e in sc.events] == ["D", "A", "B", "C"]
+    assert [e.priority for e in sc.events] == [0, 1, 2, 3]
+
+    # Drag A (index 1) to bottom (index 3)
+    assert scenario_ops.reorder_event(sc, 1, 3) == 3
+    assert [e.name for e in sc.events] == ["D", "B", "C", "A"]
+    assert [e.priority for e in sc.events] == [0, 1, 2, 3]
+
+    # No-op / out-of-bounds return None
+    assert scenario_ops.reorder_event(sc, 2, 2) is None
+    assert scenario_ops.reorder_event(sc, -1, 2) is None
+    assert scenario_ops.reorder_event(sc, 0, 99) is None
+
+    # Atomic reorder by IDs
+    assert scenario_ops.reorder_events_by_ids(sc, [e2.id, e0.id, e3.id, e1.id]) is True
+    assert [e.id for e in sc.events] == [e2.id, e0.id, e3.id, e1.id]
+    assert [e.priority for e in sc.events] == [0, 1, 2, 3]
+    # Identical order returns False (no unnecessary autosave)
+    assert scenario_ops.reorder_events_by_ids(sc, [e2.id, e0.id, e3.id, e1.id]) is False
+    # Invalid ID set rejected cleanly
+    assert scenario_ops.reorder_events_by_ids(sc, [e2.id, 999999, e3.id, e1.id]) is False
+
+
