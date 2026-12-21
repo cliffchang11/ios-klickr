@@ -21,7 +21,7 @@ APP_DISPLAY_NAME = "iOS Klick'r"
 SHORTCUT_FILENAME = "iOS Klick'r.lnk"
 TUNNELD_URL = "http://127.0.0.1:49151/"
 CREATE_NO_WINDOW = 0x08000000
-ICO_SIZES = [(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
+ICO_SIZES = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
 
 
 def get_project_root() -> Path:
@@ -105,6 +105,11 @@ def build_install_shortcuts_ps(
         f"{runas_block}"
         "    Write-Output $lnkPath\n"
         "}\n"
+        "try {\n"
+        "    Add-Type -Namespace Win32 -Name ShellRefresh -MemberDefinition "
+        "'[DllImport(\"shell32.dll\")] public static extern void SHChangeNotify(int wEventId, int uFlags, IntPtr dwItem1, IntPtr dwItem2);'\n"
+        "    [Win32.ShellRefresh]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)\n"
+        "} catch {}\n"
     )
 
 
@@ -313,18 +318,12 @@ def launch_gui_with_tunneld(
                     break
                 d.sleep(0.2)
 
-        if sys.platform == "win32":
-            try:
-                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-                    "cliffchang11.ios_klickr.app"
-                )
-            except Exception:  # noqa: BLE001
-                pass
+        from .app import main as app_main, set_windows_app_id
+
+        set_windows_app_id()
 
         if d.run_gui is not None:
             return int(d.run_gui())
-
-        from .app import main as app_main
 
         return int(app_main())
     except Exception as exc:  # noqa: BLE001

@@ -24,8 +24,10 @@ jobs:
         run: |
           pyinstaller --noconfirm --onefile --windowed `
             --name iOS-Klickr `
+            --icon "assets/ios_klickr.ico" `
             --paths src `
             --add-data "assets/ios_klickr.png;assets" `
+            --add-data "assets/ios_klickr.ico;assets" `
             --collect-all pymobiledevice3 `
             --collect-all developer_disk_image `
             --hidden-import cv2 `

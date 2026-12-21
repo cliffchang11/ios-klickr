@@ -316,3 +316,92 @@ def test_uninstall_bat_uses_python_when_venv_present() -> None:
     assert res.paused
     assert r'".venv\Scripts\python.exe" -m ios_klickr.windows_app uninstall' in res.commands
     assert not any(c.startswith("powershell ") for c in res.commands)
+
+
+def test_repo_brand_assets_are_transparent_dark_orange_png_and_multi_size_ico() -> None:
+    import numpy as np
+
+    png_path = REPO_ROOT / "assets" / "ios_klickr.png"
+    ico_path = REPO_ROOT / "assets" / "ios_klickr.ico"
+    assert png_path.is_file() and ico_path.is_file()
+
+    with Image.open(png_path) as png:
+        assert png.format == "PNG"
+        assert png.size == (256, 256)
+        assert png.mode == "RGBA"
+        arr = np.array(png)
+        # All 4 outer corners must be fully transparent (clean rounded-square alpha)
+        for y, x in [(0, 0), (0, 255), (255, 0), (255, 255)]:
+            assert int(arr[y, x, 3]) == 0
+        # Verify prominent warm orange pixels exist in the icon (R > 180 and R - B > 60)
+        orange_mask = (arr[:, :, 3] > 200) & (arr[:, :, 0] > 180) & (
+            arr[:, :, 0].astype(int) - arr[:, :, 2].astype(int) > 60
+        )
+        assert int(orange_mask.sum()) > 3000
+
+    with Image.open(ico_path) as ico:
+        assert ico.format == "ICO"
+        sizes = ico.info.get("sizes", set())
+        for expected in [(16, 16), (24, 24), (32, 32), (48, 48), (256, 256)]:
+            assert expected in sizes
+
+
+def test_app_icon_resolution_and_win32_taskbar_icon_hooks(tmp_path: Path) -> None:
+    from ios_klickr import app as app_mod
+
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    png = assets / "ios_klickr.png"
+    ico = assets / "ios_klickr.ico"
+    png.write_bytes((REPO_ROOT / "assets" / "ios_klickr.png").read_bytes())
+    ico.write_bytes((REPO_ROOT / "assets" / "ios_klickr.ico").read_bytes())
+
+    # Windows prefers .ico for Qt & Win32; Linux prefers .png for Qt
+    qt_win, ico_win = app_mod.resolve_app_icon_paths(tmp_path, platform="win32")
+    assert qt_win == ico and ico_win == ico
+
+    qt_lin, ico_lin = app_mod.resolve_app_icon_paths(tmp_path, platform="linux")
+    assert qt_lin == png and ico_lin == ico
+
+    # Verify SetCurrentProcessExplicitAppUserModelID behavior
+    captured_ids: list[str] = []
+
+    class FakeShell32:
+        def SetCurrentProcessExplicitAppUserModelID(self, app_id: str) -> int:
+            captured_ids.append(app_id)
+            return 0
+
+    assert app_mod.set_windows_app_id(platform="linux", shell32=FakeShell32()) is False
+    assert captured_ids == []
+    assert app_mod.set_windows_app_id(platform="win32", shell32=FakeShell32()) is True
+    assert captured_ids == [app_mod.APP_USER_MODEL_ID]
+
+    # Verify Win32 LoadImageW + SendMessageW(WM_SETICON, ICON_BIG / ICON_SMALL)
+    load_calls: list[tuple[str, int, int, int]] = []
+    msg_calls: list[tuple[int, int, int, int]] = []
+
+    class FakeUser32:
+        def GetSystemMetrics(self, idx: int) -> int:
+            return {11: 48, 12: 48, 49: 16, 50: 16}.get(idx, 32)
+
+        def LoadImageW(self, hinst: Any, name: str, img_type: int, w: int, h: int, flags: int) -> int:
+            load_calls.append((name, img_type, w, h))
+            return 0x1000 + w
+
+        def SendMessageW(self, hwnd: int, msg: int, wparam: int, lparam: int) -> int:
+            msg_calls.append((hwnd, msg, wparam, lparam))
+            return 0
+
+    big_h, small_h = app_mod.apply_win32_window_icon(
+        0xCAFE, ico, platform="win32", user32=FakeUser32()
+    )
+    assert (big_h, small_h) == (0x1000 + 48, 0x1000 + 16)
+    assert load_calls == [
+        (str(ico), app_mod.IMAGE_ICON, 48, 48),
+        (str(ico), app_mod.IMAGE_ICON, 16, 16),
+    ]
+    assert msg_calls == [
+        (0xCAFE, app_mod.WM_SETICON, app_mod.ICON_BIG, 0x1000 + 48),
+        (0xCAFE, app_mod.WM_SETICON, app_mod.ICON_SMALL, 0x1000 + 16),
+    ]
+
