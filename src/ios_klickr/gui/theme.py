@@ -376,11 +376,16 @@ QListWidget, QTextEdit {
     border: 1px solid #233044;
     border-radius: 8px;
     padding: 4px;
+    outline: 0;
 }
 QListWidget::item {
     padding: 7px 10px;
     border-radius: 6px;
     margin: 2px 0;
+    outline: 0;
+}
+QListWidget::item:focus {
+    outline: none;
 }
 QListWidget::item:hover {
     background-color: #1A2434;

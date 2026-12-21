@@ -1075,7 +1075,7 @@ class MainWindow(QMainWindow):
 
     def _format_event_label(self, ev: Event) -> str:
         prefix = "✓" if ev.enabled_on_start else "○(忽略)"
-        return f"⋮⋮  [{ev.priority}] {prefix} {ev.name}  (條件:{len(ev.conditions)}, 動作:{len(ev.actions)})"
+        return f"[{ev.priority}] {prefix} {ev.name}  (條件:{len(ev.conditions)}, 動作:{len(ev.actions)})"
 
     def _style_event_item(self, item: QListWidgetItem, ev: Event) -> None:
         item.setText(self._format_event_label(ev))

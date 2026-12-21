@@ -227,7 +227,9 @@ def test_event_list_drag_reorder_updates_priority_and_autosaves(tmp_path: Path) 
     assert [ev.id for ev in win._scenario.events] == [e2.id, e0.id, e1.id]
     assert [ev.priority for ev in win._scenario.events] == [0, 1, 2]
     assert win.event_list.currentRow() == 0
-    assert "[0]" in win.event_list.item(0).text() and "鬼人化" in win.event_list.item(0).text()
+    assert win.event_list.item(0).text().startswith("[0]")
+    assert "⋮" not in win.event_list.item(0).text() and "鬼人化" in win.event_list.item(0).text()
+    assert "outline: 0;" in win.styleSheet()
     assert win._autosave_timer.isActive() is True
     win.close()
 
