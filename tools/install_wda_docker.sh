@@ -38,13 +38,13 @@ if [[ -t 0 ]]; then
   TTY_FLAGS=(-it)
 fi
 
-# Check if already logged in; if not, run interactive login
-if ! docker run --rm \
+# Check if already logged in (unless FORCE_RELOGIN=1); if not, run interactive login
+if [[ "${FORCE_RELOGIN:-0}" == "1" ]] || ! docker run --rm \
   "${COMMON_MOUNTS[@]}" \
   ubuntu:24.04 \
   /tools/plumesign-linux-x86_64 account list 2>&1 | grep -q "@"; then
   if [[ ! -t 0 ]]; then
-    echo "尚未登入 Apple ID，無法於非互動模式登入，請於終端機執行一次 $0"
+    echo "尚未登入 Apple ID 或登入已過期，無法於非互動模式登入，請於終端機執行一次 $0"
     exit 2
   fi
   read -rp "請輸入 Apple ID Email: " APPLE_EMAIL

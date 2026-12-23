@@ -271,19 +271,35 @@ class IOSConnector:
                 return p
         return None
 
-    def install_wda(self, udid: str, ipa_path: Path) -> tuple[bool, str]:
+    def install_wda(
+        self, udid: str, ipa_path: Path, interactive_relogin: bool = False
+    ) -> tuple[bool, str]:
         """Sign and install WebDriverAgent IPA onto the target USB device via install_wda_docker.sh."""
         script = Path(__file__).resolve().parents[3] / "tools" / "install_wda_docker.sh"
         if not script.is_file():
             return (False, f"找不到安裝腳本：{script}")
-        proc = subprocess.run(
-            [str(script), str(ipa_path), udid],
-            capture_output=True,
-            text=True,
-            timeout=180,
-            check=False,
-        )
-        output = (proc.stdout + "\n" + proc.stderr).strip()
+        if interactive_relogin and shutil.which("gnome-terminal"):
+            cmd_str = (
+                f"FORCE_RELOGIN=1 '{script}' '{ipa_path}' '{udid}'; "
+                "rc=$?; echo ''; echo '處理完成，按 Enter 關閉視窗...'; read; exit $rc"
+            )
+            proc = subprocess.run(
+                ["gnome-terminal", "--wait", "--", "bash", "-c", cmd_str],
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+            output = (proc.stdout + "\n" + proc.stderr).strip()
+        else:
+            proc = subprocess.run(
+                [str(script), str(ipa_path), udid],
+                capture_output=True,
+                text=True,
+                timeout=180,
+                check=False,
+            )
+            output = (proc.stdout + "\n" + proc.stderr).strip()
         if proc.returncode == 0:
             try:
                 stamp = Path(__file__).resolve().parents[3] / "tools" / "out" / f".signed_{udid}"

@@ -772,7 +772,12 @@ class MainWindow(QMainWindow):
         )
         return wifi_devs[idx] if idx is not None else None
 
-    def _start_wda_install(self, device: ConnectedDevice, auto_connect_after: bool = False) -> None:
+    def _start_wda_install(
+        self,
+        device: ConnectedDevice,
+        auto_connect_after: bool = False,
+        interactive_relogin: bool = False,
+    ) -> None:
         ipa_path = self._connector.find_wda_ipa()
         if ipa_path is None:
             picked, _ = QFileDialog.getOpenFileName(
@@ -782,6 +787,7 @@ class MainWindow(QMainWindow):
                 return
             ipa_path = Path(picked)
 
+        self._installing_device = device
         self.btn_connect.setEnabled(False)
         self.act_usb_check.setEnabled(False)
         self.connect_progress.setRange(0, 0)
@@ -790,7 +796,9 @@ class MainWindow(QMainWindow):
         self._append_log(f"正在為「{device.name}」簽名並安裝 WDA（首次可能需要 1~2 分鐘）...")
 
         def _worker() -> None:
-            ok, output = self._connector.install_wda(device.udid, ipa_path)
+            ok, output = self._connector.install_wda(
+                device.udid, ipa_path, interactive_relogin=interactive_relogin
+            )
             self._bridge.install_done_signal.emit(ok, output, device if auto_connect_after else None)
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -804,6 +812,20 @@ class MainWindow(QMainWindow):
         self.connect_progress.setVisible(False)
         if not ok:
             self.status_label.setText("WDA 安裝失敗")
+            if any(k in output for k in ("session has expired", "Please log in", "尚未登入")):
+                target_dev = connect_device or getattr(self, "_installing_device", None) or self._connected_usb_dev
+                if target_dev is not None:
+                    ans = QMessageBox.question(
+                        self,
+                        "Apple ID 登入已過期",
+                        "Apple ID 登入工作階段已過期（需要輸入密碼與 6 位數雙重認證碼）。\n"
+                        "是否立即開啟登入視窗重新驗證並安裝 WDA？",
+                    )
+                    if ans == QMessageBox.StandardButton.Yes:
+                        self._start_wda_install(
+                            target_dev, auto_connect_after=True, interactive_relogin=True
+                        )
+                        return
             QMessageBox.warning(
                 self,
                 "WDA 安裝失敗",

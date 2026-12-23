@@ -311,7 +311,7 @@ def test_connect_progress_bar_and_multi_device_list_picker(monkeypatch) -> None:
     from ios_klickr.device.ios_connector import ConnectedDevice
 
     monkeypatch.setattr(win._connector, "find_wda_ipa", lambda: Path("/tmp/fake.ipa"))
-    monkeypatch.setattr(win._connector, "install_wda", lambda udid, ipa: (True, "ok"))
+    monkeypatch.setattr(win._connector, "install_wda", lambda udid, ipa, interactive_relogin=False: (True, "ok"))
     monkeypatch.setattr(QMessageBox, "information", lambda *a, **kw: QMessageBox.StandardButton.Ok)
     dev = ConnectedDevice(udid="UDID-A", name="Cliff.C")
     win._start_wda_install(dev, auto_connect_after=False)
