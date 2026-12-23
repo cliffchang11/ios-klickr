@@ -42,7 +42,7 @@ fi
 if ! docker run --rm \
   "${COMMON_MOUNTS[@]}" \
   ubuntu:24.04 \
-  /tools/plumesign-linux-x86_64 account list | grep -q "@"; then
+  /tools/plumesign-linux-x86_64 account list 2>&1 | grep -q "@"; then
   if [[ ! -t 0 ]]; then
     echo "尚未登入 Apple ID，無法於非互動模式登入，請於終端機執行一次 $0"
     exit 2
@@ -65,7 +65,7 @@ echo "確認裝置已註冊至 Apple Developer 帳號 ($DEV_NAME / $UDID)..."
 if ! docker run --rm \
   "${COMMON_MOUNTS[@]}" \
   ubuntu:24.04 \
-  /tools/plumesign-linux-x86_64 account devices | grep -q "$UDID"; then
+  /tools/plumesign-linux-x86_64 account devices 2>&1 | grep -q "$UDID"; then
   docker run --rm \
     "${COMMON_MOUNTS[@]}" \
     ubuntu:24.04 \
