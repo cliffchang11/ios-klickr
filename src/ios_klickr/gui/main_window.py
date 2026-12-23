@@ -14,11 +14,12 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QFrame,
     QGroupBox,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -84,6 +86,7 @@ class _WorkerBridge(QObject):
     error_signal = Signal(str)
     stopped_signal = Signal()
     connect_done_signal = Signal(object, str, str)  # (WDAClient or None, mode_tag, err_msg)
+    connect_progress_signal = Signal(int, str)      # (percent 0..100, status text)
     refresh_done_signal = Signal(object, str)       # (np.ndarray or None, err_msg)
     install_done_signal = Signal(bool, str, object) # (success, message, ConnectedDevice or None)
 
@@ -275,11 +278,18 @@ class MainWindow(QMainWindow):
         footer_layout.setSpacing(10)
         self.status_label = QLabel("● 尚未連線")
         self.status_label.setObjectName("statusBarLabel")
+        self.connect_progress = QProgressBar()
+        self.connect_progress.setRange(0, 100)
+        self.connect_progress.setValue(0)
+        self.connect_progress.setFormat("%p%")
+        self.connect_progress.setFixedWidth(170)
+        self.connect_progress.setVisible(False)
         self.script_status_label = QLabel("📄 尚未載入腳本")
         self.script_status_label.setObjectName("scriptStatusLabel")
         self.trigger_count_label = QLabel("⚡ 觸發 0 次")
         self.trigger_count_label.setObjectName("triggerCountLabel")
         footer_layout.addWidget(self.status_label, stretch=1)
+        footer_layout.addWidget(self.connect_progress)
         footer_layout.addWidget(self.script_status_label)
         footer_layout.addWidget(self.trigger_count_label)
         main_layout.addWidget(self.footer_bar)
@@ -588,6 +598,7 @@ class MainWindow(QMainWindow):
         self.canvas.swipe_picked.connect(self._on_swipe_captured)
         self.canvas.remote_tap.connect(self._on_remote_tap)
         self.canvas.remote_swipe.connect(self._on_remote_swipe)
+        self._bridge.connect_progress_signal.connect(self._on_connect_progress)
         self._bridge.install_done_signal.connect(self._on_wda_install_finished)
 
     def _on_power_save_toggled(self, checked: bool) -> None:
@@ -713,27 +724,53 @@ class MainWindow(QMainWindow):
             self._scenario = Scenario(id=1, name="新腳本", version=21, screen_width=w, screen_height=h)
         return self._scenario
 
+    def _pick_from_list_dialog(self, title: str, prompt: str, items: list[str]) -> Optional[int]:
+        """Show an expanded list dialog so all detected devices are visible at once."""
+        dlg = QDialog(self)
+        dlg.setWindowTitle(title)
+        dlg.setMinimumWidth(460)
+        layout = QVBoxLayout(dlg)
+        layout.setSpacing(10)
+        layout.addWidget(QLabel(prompt))
+        lw = QListWidget()
+        lw.addItems(items)
+        lw.setCurrentRow(0)
+        lw.setMinimumHeight(min(220, max(90, len(items) * 38 + 12)))
+        lw.itemDoubleClicked.connect(lambda _: dlg.accept())
+        layout.addWidget(lw)
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        layout.addWidget(btns)
+        if dlg.exec() == QDialog.DialogCode.Accepted and lw.currentRow() >= 0:
+            return lw.currentRow()
+        return None
+
     def _choose_usb_device(self, devices: list[ConnectedDevice]) -> Optional[ConnectedDevice]:
         if len(devices) == 1:
             return devices[0]
-        labels = [f"{d.name} ({d.udid})" for d in devices]
-        choice, ok = QInputDialog.getItem(
-            self, "選擇要連線的 USB iPhone", "偵測到多支 USB iPhone，請選擇：", labels, 0, False
+        labels = [f"📱 {d.name}  ({d.udid})" for d in devices]
+        idx = self._pick_from_list_dialog(
+            "選擇要連線的 USB iPhone",
+            f"偵測到 {len(devices)} 支 USB iPhone，請雙擊或選擇要連線的裝置：",
+            labels,
         )
-        if not ok or not choice:
-            return None
-        return devices[labels.index(choice)]
+        return devices[idx] if idx is not None else None
 
     def _choose_wifi_device(self, wifi_devs: list[tuple[str, str]]) -> Optional[tuple[str, str]]:
         if len(wifi_devs) == 1:
             return wifi_devs[0]
-        labels = [f"Wi-Fi {ip} (UDID: {udid})" for udid, ip in wifi_devs]
-        choice, ok = QInputDialog.getItem(
-            self, "選擇要連線的 Wi-Fi iPhone", "偵測到多支 Wi-Fi iPhone，請選擇：", labels, 0, False
+        labels = []
+        for udid, ip in wifi_devs:
+            name = self._connector.get_device_name(udid)
+            prefix = f"📱 {name} — " if name else "📱 "
+            labels.append(f"{prefix}Wi-Fi {ip}  ({udid})")
+        idx = self._pick_from_list_dialog(
+            "選擇要連線的 Wi-Fi iPhone",
+            f"偵測到 {len(wifi_devs)} 支 Wi-Fi iPhone，請雙擊或選擇要連線的裝置：",
+            labels,
         )
-        if not ok or not choice:
-            return None
-        return wifi_devs[labels.index(choice)]
+        return wifi_devs[idx] if idx is not None else None
 
     def _start_wda_install(self, device: ConnectedDevice, auto_connect_after: bool = False) -> None:
         ipa_path = self._connector.find_wda_ipa()
@@ -867,26 +904,45 @@ class MainWindow(QMainWindow):
         self._connected_wifi_dev = selected_wifi
         self._connected_usb_dev = selected_usb
         self.btn_connect.setEnabled(False)
-        self.status_label.setText("正在自動準備裝置並喚醒 WDA...")
+        self.connect_progress.setValue(10)
+        self.connect_progress.setVisible(True)
+        self.status_label.setText("⏳ [10%] 正在準備連線...")
         self._append_log("正在背景自動配對、確認 Wi-Fi 權限、掛載映像檔並啟動 WDA...")
+
+        def _emit_progress(pct: int, msg: str) -> None:
+            self._bridge.connect_progress_signal.emit(pct, msg)
 
         def _connect_worker() -> None:
             try:
                 if mode_idx == 1 and selected_wifi is not None:
                     udid, ip = selected_wifi
-                    self._connector.ensure_wifi_wda_running(udid, ip)
+                    ok = self._connector.ensure_wifi_wda_running(udid, ip, on_progress=_emit_progress)
+                    if not ok:
+                        raise RuntimeError(
+                            f"無法在 {ip}:8100 喚醒 WDA。\n"
+                            "常見原因：手機未解鎖、或免費 7 天 Apple ID 憑證已到期（請插上 USB 線重簽一次）。"
+                        )
                     base_url = f"http://{ip}:8100"
                     mjpeg_url = f"http://{ip}:9100"
-                    mode_tag = f"Wi-Fi {ip}"
+                    dev_name = self._connector.get_device_name(udid)
+                    mode_tag = f"Wi-Fi {dev_name + ' ' if dev_name else ''}{ip}"
                 elif selected_usb is not None:
-                    self._connector.prepare_usb_device(selected_usb.udid, selected_usb.is_ios17_plus)
-                    self._connector.ensure_wda_running(selected_usb)
+                    self._connector.prepare_usb_device(
+                        selected_usb.udid, selected_usb.is_ios17_plus, on_progress=_emit_progress
+                    )
+                    ok = self._connector.ensure_wda_running(selected_usb, on_progress=_emit_progress)
+                    if not ok:
+                        raise RuntimeError(
+                            f"無法啟動 {selected_usb.name} 的 WDA。\n"
+                            "請確認手機已解鎖、開發者憑證已信任，且 7 天免費簽名未過期。"
+                        )
                     base_url = "http://127.0.0.1:8100"
                     mjpeg_url = "http://127.0.0.1:9100"
                     mode_tag = f"USB {selected_usb.name}"
                 else:
                     raise RuntimeError("未選擇裝置")
 
+                _emit_progress(92, "正在建立 WDA 控制通道與畫面串流...")
                 client = WDAClient(base_url=base_url, mjpeg_url=mjpeg_url)
                 try:
                     client.connect()
@@ -894,23 +950,33 @@ class MainWindow(QMainWindow):
                     err_text = str(first_exc)
                     if any(k in err_text for k in ("Not authorized", "Code=41", "HTTP 500", "HTTP 404")):
                         self._bridge.info_signal.emit("🔄 授權已失效，正在強制重啟 WDA 重新取得授權...")
+                        _emit_progress(70, "授權已失效，正在強制重啟 WDA...")
                         if mode_idx == 1 and selected_wifi is not None:
                             self._connector.ensure_wifi_wda_running(
-                                selected_wifi[0], selected_wifi[1], force_restart=True
+                                selected_wifi[0], selected_wifi[1], force_restart=True, on_progress=_emit_progress
                             )
                         elif selected_usb is not None:
-                            self._connector.ensure_wda_running(selected_usb, force_restart=True)
+                            self._connector.ensure_wda_running(
+                                selected_usb, force_restart=True, on_progress=_emit_progress
+                            )
                         client.connect()
                     else:
                         raise
+                _emit_progress(100, "連線成功！")
                 self._bridge.connect_done_signal.emit(client, mode_tag, "")
             except Exception as exc:  # noqa: BLE001
                 self._bridge.connect_done_signal.emit(None, "", str(exc))
 
         threading.Thread(target=_connect_worker, daemon=True).start()
 
+    def _on_connect_progress(self, pct: int, msg: str) -> None:
+        self.connect_progress.setVisible(True)
+        self.connect_progress.setValue(max(0, min(100, pct)))
+        self.status_label.setText(f"⏳ [{pct}%] {msg}")
+
     def _on_connect_finished(self, client: Optional[WDAClient], mode_tag: str, err: str) -> None:
         self.btn_connect.setEnabled(True)
+        self.connect_progress.setVisible(False)
         if err or client is None:
             self.status_label.setText("連線失敗")
             QMessageBox.warning(self, "WDA 連線失敗", f"無法連線至 WebDriverAgent：\n{err}")

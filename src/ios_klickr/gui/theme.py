@@ -322,8 +322,35 @@ QComboBox:focus, QLineEdit:focus, QSpinBox:focus {
     border: 1px solid #F97316;
 }
 QComboBox::drop-down {
-    border: none;
-    width: 22px;
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: 24px;
+    border-left: 1px solid #263348;
+    border-top-right-radius: 6px;
+    border-bottom-right-radius: 6px;
+}
+QComboBox::down-arrow {
+    width: 0px;
+    height: 0px;
+    border-left: 5px solid transparent;
+    border-right: 5px solid transparent;
+    border-top: 6px solid #FB923C;
+    margin-right: 2px;
+}
+QProgressBar {
+    background-color: #0D131D;
+    border: 1px solid #263348;
+    border-radius: 6px;
+    text-align: center;
+    color: #F8FAFC;
+    font-size: 11px;
+    font-weight: 600;
+    min-height: 16px;
+    max-height: 18px;
+}
+QProgressBar::chunk {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #EA580C, stop:1 #FB923C);
+    border-radius: 5px;
 }
 QComboBox QAbstractItemView {
     background-color: #161F2E;

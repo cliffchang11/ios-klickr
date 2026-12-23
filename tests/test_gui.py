@@ -278,4 +278,33 @@ def test_commercial_layout_toolbar_menus_tabs_log_and_footer(tmp_path: Path) -> 
     win.close()
 
 
+def test_connect_progress_bar_and_multi_device_list_picker(monkeypatch) -> None:
+    app = _get_app()
+    win = MainWindow()
+    assert win.connect_progress.isHidden() is True
+
+    win._on_connect_progress(55, "正在透過 Wi-Fi 喚醒手機端 WDA...")
+    assert win.connect_progress.isHidden() is False
+    assert win.connect_progress.value() == 55
+    assert "55%" in win.status_label.text()
+
+    # Verify _choose_wifi_device shows friendly device names and passes all items to list dialog
+    win._connector.record_usb_device("UDID-A", "Cliff iPhone")
+    win._connector.record_usb_device("UDID-B", "張憲忠的iPhone")
+    captured_items: list[str] = []
+
+    def _fake_picker(title: str, prompt: str, items: list[str]) -> int:
+        captured_items.extend(items)
+        return 1
+
+    monkeypatch.setattr(win, "_pick_from_list_dialog", _fake_picker)
+    picked = win._choose_wifi_device([("UDID-A", "10.10.52.64"), ("UDID-B", "10.10.52.73")])
+    assert picked == ("UDID-B", "10.10.52.73")
+    assert len(captured_items) == 2
+    assert "Cliff iPhone" in captured_items[0] and "10.10.52.64" in captured_items[0]
+    assert "張憲忠的iPhone" in captured_items[1] and "10.10.52.73" in captured_items[1]
+    win.close()
+
+
+
 

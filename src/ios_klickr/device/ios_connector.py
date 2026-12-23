@@ -13,7 +13,7 @@ import socket
 import subprocess
 import sys
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import psutil
 import requests
@@ -113,6 +113,10 @@ class IOSConnector:
             )
         except Exception:  # noqa: BLE001
             pass
+
+    def get_device_name(self, udid: str) -> str:
+        """Return saved friendly device name for UDID if known, else empty string."""
+        return self._load_known_devices().get(udid, "")
 
     def get_trusted_udids(self) -> set[str]:
         """Return UDIDs previously connected via USB or present in system lockdown pairing records."""
@@ -299,9 +303,16 @@ class IOSConnector:
                 check=False,
             )
 
-    def prepare_usb_device(self, udid: str, is_ios17_plus: bool = True) -> None:
+    def prepare_usb_device(
+        self,
+        udid: str,
+        is_ios17_plus: bool = True,
+        on_progress: Optional[Callable[[int, str], None]] = None,
+    ) -> None:
         """Ensure USB device is paired, Wi-Fi connections enabled, and DeveloperDiskImage mounted."""
         self.record_usb_device(udid)
+        if on_progress:
+            on_progress(15, "確認 USB 信任配對與 Wi-Fi 權限...")
         subprocess.run(
             build_pmd3_cmd("lockdown", "pair", "--udid", udid),
             capture_output=True,
@@ -315,6 +326,8 @@ class IOSConnector:
             check=False,
         )
         if is_ios17_plus and self._wait_usb_tunnel(udid, timeout_s=5.0):
+            if on_progress:
+                on_progress(35, "檢查並掛載開發者映像檔...")
             self._ensure_developer_image_mounted(udid)
 
     def discover_wifi_devices(self, trusted_only: bool = True) -> list[tuple[str, str]]:
@@ -344,24 +357,41 @@ class IOSConnector:
         return devs[0] if devs else None
 
     def ensure_wifi_wda_running(
-        self, udid: str, ip: str, timeout_s: float = 20.0, force_restart: bool = False
+        self,
+        udid: str,
+        ip: str,
+        timeout_s: float = 20.0,
+        force_restart: bool = False,
+        on_progress: Optional[Callable[[int, str], None]] = None,
     ) -> bool:
         """Ensure WDA xcuitest is running over Wi-Fi tunnel and reachable at ip:wda_port."""
         if not force_restart and self.is_wda_ready(host=ip):
+            if on_progress:
+                on_progress(85, "WDA 已在執行中，準備建立串流...")
             return True
+        if on_progress:
+            on_progress(25, f"檢查裝置 {ip} 開發者映像檔...")
         self.stop_wda()
         if force_restart:
             time.sleep(0.5)
         self._ensure_developer_image_mounted(udid)
+        if on_progress:
+            on_progress(50, "正在透過 Wi-Fi 喚醒手機端 WDA...")
         bundle_id = self.find_wda_bundle_id(udid, use_tunnel=True)
         cmd = build_pmd3_cmd("developer", "dvt", "xcuitest", "--tunnel", udid, bundle_id)
         self._wda_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             if self.is_wda_ready(host=ip):
+                if on_progress:
+                    on_progress(85, "WDA 已就緒，正在建立畫面串流...")
                 return True
             if self._wda_proc.poll() is not None:
                 return False
+            elapsed = timeout_s - max(0.0, deadline - time.monotonic())
+            if on_progress:
+                pct = min(82, 52 + int((elapsed / max(1.0, timeout_s)) * 30))
+                on_progress(pct, "等待手機端 WDA 回應中...")
             time.sleep(0.4)
         return False
 
@@ -378,11 +408,19 @@ class IOSConnector:
         return False
 
     def ensure_wda_running(
-        self, device: ConnectedDevice, timeout_s: float = 15.0, force_restart: bool = False
+        self,
+        device: ConnectedDevice,
+        timeout_s: float = 15.0,
+        force_restart: bool = False,
+        on_progress: Optional[Callable[[int, str], None]] = None,
     ) -> bool:
         """Ensure port forwarding and WDA xcuitest are running (handles USB replug)."""
+        if on_progress:
+            on_progress(45, "建立 USB 埠轉發通道...")
         self.start_port_forward(device.udid)
         if not force_restart and self.is_wda_ready():
+            if on_progress:
+                on_progress(85, "WDA 已在執行中，準備建立串流...")
             return True
 
         self.stop_wda()
@@ -393,6 +431,8 @@ class IOSConnector:
                 return False
             self._ensure_developer_image_mounted(device.udid)
 
+        if on_progress:
+            on_progress(60, f"正在喚醒 {device.name} 的 WDA...")
         bundle_id = self.find_wda_bundle_id(device.udid)
         args = ["developer", "dvt", "xcuitest"]
         if device.is_ios17_plus:
@@ -405,9 +445,15 @@ class IOSConnector:
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             if self.is_wda_ready():
+                if on_progress:
+                    on_progress(85, "WDA 已就緒，正在建立畫面串流...")
                 return True
             if self._wda_proc.poll() is not None:
                 return False
+            elapsed = timeout_s - max(0.0, deadline - time.monotonic())
+            if on_progress:
+                pct = min(82, 62 + int((elapsed / max(1.0, timeout_s)) * 20))
+                on_progress(pct, "等待手機端 WDA 回應中...")
             time.sleep(0.3)
         return False
 
