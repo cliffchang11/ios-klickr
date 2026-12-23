@@ -284,6 +284,13 @@ class IOSConnector:
             check=False,
         )
         output = (proc.stdout + "\n" + proc.stderr).strip()
+        if proc.returncode == 0:
+            try:
+                stamp = Path(__file__).resolve().parents[3] / "tools" / "out" / f".signed_{udid}"
+                stamp.parent.mkdir(parents=True, exist_ok=True)
+                stamp.touch()
+            except Exception:  # noqa: BLE001
+                pass
         return (proc.returncode == 0, output)
 
     def _ensure_developer_image_mounted(self, udid: str) -> None:

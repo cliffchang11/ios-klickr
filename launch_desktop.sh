@@ -7,19 +7,23 @@ PMD="$ROOT_DIR/.venv/bin/pymobiledevice3"
 RAW_IPA="${WDA_IPA:-$HOME/Downloads/WebDriverAgentRunner-Runner.ipa}"
 SIGNED_IPA="$ROOT_DIR/tools/out/WDA-zsign.ipa"
 
-# 1. 若超過 6 天（免費 7 天憑證將到期）且目前有插 USB 且原始 IPA 存在，自動靜默重簽安裝
+# 1. 若超過 5 天（免費 7 天憑證將到期）且目前有插 USB 且原始 IPA 存在，依各手機 UDID 自動靜默重簽安裝
 if [[ -f "$RAW_IPA" ]]; then
-  NEED_SIGN=0
-  if [[ ! -f "$SIGNED_IPA" ]] || [[ -n "$(find "$SIGNED_IPA" -mtime +5 2>/dev/null || true)" ]]; then
-    NEED_SIGN=1
-  fi
-  if [[ "$NEED_SIGN" -eq 1 ]]; then
-    UDID="$(idevice_id -l 2>/dev/null | head -n 1 || true)"
-    if [[ -n "$UDID" ]]; then
-      if ! "$ROOT_DIR/tools/install_wda_docker.sh" "$RAW_IPA" "$UDID" >/tmp/ios_klickr_resign.log 2>&1; then
+  UDID="$(idevice_id -l 2>/dev/null | head -n 1 || true)"
+  if [[ -n "$UDID" ]]; then
+    STAMP_FILE="$ROOT_DIR/tools/out/.signed_${UDID}"
+    NEED_SIGN=0
+    if [[ ! -f "$STAMP_FILE" ]] || [[ -n "$(find "$STAMP_FILE" -mtime +5 2>/dev/null || true)" ]]; then
+      NEED_SIGN=1
+    fi
+    if [[ "$NEED_SIGN" -eq 1 ]]; then
+      mkdir -p "$ROOT_DIR/tools/out"
+      if "$ROOT_DIR/tools/install_wda_docker.sh" "$RAW_IPA" "$UDID" >/tmp/ios_klickr_resign.log 2>&1; then
+        touch "$STAMP_FILE"
+      else
         # 若因 Apple 憑證需互動登入/2FA 失敗，開啟終端機讓使用者輸入
         if command -v gnome-terminal >/dev/null 2>&1; then
-          gnome-terminal --wait -- bash -c "'$ROOT_DIR/tools/install_wda_docker.sh' '$RAW_IPA' '$UDID'; echo '按 Enter 繼續...'; read" || true
+          gnome-terminal --wait -- bash -c "if '$ROOT_DIR/tools/install_wda_docker.sh' '$RAW_IPA' '$UDID'; then touch '$STAMP_FILE'; fi; echo '按 Enter 繼續...'; read" || true
         fi
       fi
     fi

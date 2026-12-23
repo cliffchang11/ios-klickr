@@ -979,6 +979,20 @@ class MainWindow(QMainWindow):
         self.connect_progress.setVisible(False)
         if err or client is None:
             self.status_label.setText("連線失敗")
+            if (
+                self.mode_combo.currentIndex() == 0
+                and self._connected_usb_dev is not None
+                and any(k in err for k in ("簽名", "過期", "無法啟動"))
+            ):
+                ans = QMessageBox.question(
+                    self,
+                    "WDA 啟動失敗（可能已過期）",
+                    f"無法啟動「{self._connected_usb_dev.name}」的 WDA（可能是 7 天免費簽名已到期）。\n"
+                    "是否立即由系統自動重簽並安裝 WDA？",
+                )
+                if ans == QMessageBox.StandardButton.Yes:
+                    self._start_wda_install(self._connected_usb_dev, auto_connect_after=True)
+                    return
             QMessageBox.warning(self, "WDA 連線失敗", f"無法連線至 WebDriverAgent：\n{err}")
             return
         if self.btn_power_save.isChecked():
