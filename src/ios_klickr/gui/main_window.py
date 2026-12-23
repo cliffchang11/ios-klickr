@@ -782,11 +782,11 @@ class MainWindow(QMainWindow):
                 return
             ipa_path = Path(picked)
 
-        self._connected_wifi_dev = selected_wifi
-        self._connected_usb_dev = selected_usb
         self.btn_connect.setEnabled(False)
         self.act_usb_check.setEnabled(False)
-        self.status_label.setText(f"正在為 {device.name} 簽名並安裝 WDA...")
+        self.connect_progress.setRange(0, 0)
+        self.connect_progress.setVisible(True)
+        self.status_label.setText(f"⏳ 正在為 {device.name} 簽名並安裝 WDA...")
         self._append_log(f"正在為「{device.name}」簽名並安裝 WDA（首次可能需要 1~2 分鐘）...")
 
         def _worker() -> None:
@@ -800,6 +800,8 @@ class MainWindow(QMainWindow):
     ) -> None:
         self.btn_connect.setEnabled(True)
         self.act_usb_check.setEnabled(True)
+        self.connect_progress.setRange(0, 100)
+        self.connect_progress.setVisible(False)
         if not ok:
             self.status_label.setText("WDA 安裝失敗")
             QMessageBox.warning(
@@ -970,6 +972,7 @@ class MainWindow(QMainWindow):
         threading.Thread(target=_connect_worker, daemon=True).start()
 
     def _on_connect_progress(self, pct: int, msg: str) -> None:
+        self.connect_progress.setRange(0, 100)
         self.connect_progress.setVisible(True)
         self.connect_progress.setValue(max(0, min(100, pct)))
         self.status_label.setText(f"⏳ [{pct}%] {msg}")

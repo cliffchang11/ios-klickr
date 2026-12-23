@@ -303,6 +303,21 @@ def test_connect_progress_bar_and_multi_device_list_picker(monkeypatch) -> None:
     assert len(captured_items) == 2
     assert "Cliff iPhone" in captured_items[0] and "10.10.52.64" in captured_items[0]
     assert "張憲忠的iPhone" in captured_items[1] and "10.10.52.73" in captured_items[1]
+
+    # Verify _start_wda_install runs without NameError and shows/hides busy progress bar
+    from pathlib import Path
+    import time
+    from PySide6.QtWidgets import QMessageBox
+    from ios_klickr.device.ios_connector import ConnectedDevice
+
+    monkeypatch.setattr(win._connector, "find_wda_ipa", lambda: Path("/tmp/fake.ipa"))
+    monkeypatch.setattr(win._connector, "install_wda", lambda udid, ipa: (True, "ok"))
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **kw: QMessageBox.StandardButton.Ok)
+    dev = ConnectedDevice(udid="UDID-A", name="Cliff.C")
+    win._start_wda_install(dev, auto_connect_after=False)
+    time.sleep(0.15)
+    app.processEvents()
+    assert win.connect_progress.isHidden() is True
     win.close()
 
 
