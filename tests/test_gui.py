@@ -321,5 +321,49 @@ def test_connect_progress_bar_and_multi_device_list_picker(monkeypatch) -> None:
     win.close()
 
 
+def test_condition_thumb_uncropped_and_detail_dialog(tmp_path) -> None:
+    import cv2
+    from PySide6.QtWidgets import QLabel
+    from ios_klickr.models import Condition, DetectionType, Event, Rect, Scenario
+
+    app = _get_app()
+    win = MainWindow()
+    wide = np.zeros((60, 240, 3), dtype=np.uint8)
+    wide[:, :] = (40, 180, 250)
+    ok, buf = cv2.imencode(".png", wide)
+    assert ok
+    cond = Condition(
+        id=835,
+        event_id=1,
+        name="使用瞬間",
+        path="c.png",
+        area=Rect(100, 200, 340, 260),
+        threshold=10,
+        detection_type=DetectionType.IN_AREA,
+        detection_area=Rect(80, 180, 400, 300),
+        image_bytes=buf.tobytes(),
+    )
+    win._scenario = Scenario(
+        id=1,
+        name="T",
+        version=21,
+        screen_width=1179,
+        screen_height=2556,
+        events=[Event(id=1, scenario_id=1, name="E", priority=0, conditions=[cond], actions=[])],
+    )
+    win._populate_events(0)
+    thumb_pix = win.cond_thumb.pixmap()
+    assert not thumb_pix.isNull()
+    assert thumb_pix.width() <= 74 and thumb_pix.height() <= 74
+
+    dlg = win._build_condition_detail_dialog(cond)
+    labels_text = "\n".join(lbl.text() for lbl in dlg.findChildren(QLabel))
+    assert "240 × 60 px" in labels_text
+    assert "(100, 200) → (340, 260)" in labels_text
+    assert "(80, 180) → (400, 300)" in labels_text
+    dlg.close()
+    win.close()
+
+
 
 

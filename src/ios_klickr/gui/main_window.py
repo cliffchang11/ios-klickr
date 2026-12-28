@@ -78,6 +78,21 @@ class DraggableEventList(QListWidget):
             self.reordered.emit(ordered_ids, self.currentRow())
 
 
+class _ClickableThumb(QLabel):
+    """QLabel thumbnail that emits clicked when pressed."""
+
+    clicked = Signal()
+
+    def __init__(self, text: str = "", parent: Optional[QWidget] = None) -> None:
+        super().__init__(text, parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mousePressEvent(self, event) -> None:  # type: ignore[override]
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+        super().mousePressEvent(event)
+
+
 class _WorkerBridge(QObject):
     """Thread-safe Qt signal bridge from background threads to GUI."""
 
@@ -394,11 +409,13 @@ class MainWindow(QMainWindow):
 
         cond_body = QHBoxLayout()
         cond_body.setSpacing(12)
-        self.cond_thumb = QLabel("無條件縮圖")
+        self.cond_thumb = _ClickableThumb("無條件縮圖")
         self.cond_thumb.setFixedSize(82, 82)
         self.cond_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.cond_thumb.setToolTip("點擊檢視完整大圖與條件細節")
         self.cond_thumb.setStyleSheet(
-            "background-color: #0C121B; border: 1px solid #2B384C; border-radius: 8px; color: #64748B;"
+            "QLabel { background-color: #0C121B; border: 1px solid #2B384C; border-radius: 8px; color: #64748B; }"
+            "QLabel:hover { border: 1px solid #F97316; }"
         )
         cond_body.addWidget(self.cond_thumb, alignment=Qt.AlignmentFlag.AlignTop)
 
@@ -576,6 +593,7 @@ class MainWindow(QMainWindow):
         self.threshold_spin.valueChanged.connect(self._on_threshold_changed)
         self.det_type_combo.currentIndexChanged.connect(self._on_det_type_changed)
         self.btn_recapture.clicked.connect(self._on_recapture_clicked)
+        self.cond_thumb.clicked.connect(self._on_inspect_condition)
         self.btn_search_area.clicked.connect(self._on_search_area_clicked)
         self.btn_apply_default_area.clicked.connect(self._on_apply_default_area_clicked)
 
@@ -1391,11 +1409,95 @@ class MainWindow(QMainWindow):
             if cond.image_bytes:
                 pix = QPixmap()
                 pix.loadFromData(cond.image_bytes)
-                self.cond_thumb.setPixmap(pix.scaledToHeight(68, Qt.TransformationMode.SmoothTransformation))
+                self.cond_thumb.setPixmap(
+                    pix.scaled(74, 74, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                )
             else:
                 self.cond_thumb.setText("無圖片資料")
         for w in (self.cond_name_edit, self.cond_should_combo, self.threshold_spin, self.det_type_combo):
             w.blockSignals(False)
+
+    def _on_inspect_condition(self) -> None:
+        """Open a detail dialog showing the full uncropped condition image and coordinates."""
+        cond = self._current_condition()
+        if not cond:
+            return
+        dlg = self._build_condition_detail_dialog(cond)
+        dlg.exec()
+
+    def _build_condition_detail_dialog(self, cond: Condition) -> QDialog:
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"條件細節檢視 - {cond.name} (#{cond.id})")
+        dlg.setMinimumWidth(460)
+        layout = QVBoxLayout(dlg)
+        layout.setSpacing(12)
+
+        img_box = QLabel()
+        img_box.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        img_box.setMinimumSize(320, 180)
+        img_box.setStyleSheet(
+            "background-color: #0B1018; border: 1px solid #263348; border-radius: 10px; padding: 12px;"
+        )
+        size_text = "無圖片資料"
+        if cond.image_bytes:
+            pix = QPixmap()
+            pix.loadFromData(cond.image_bytes)
+            if not pix.isNull():
+                size_text = f"{pix.width()} × {pix.height()} px"
+                # Scale up tiny icons gently (up to 2x) or shrink oversized images to fit
+                target_w = min(440, max(pix.width() * 2, pix.width()))
+                target_h = min(360, max(pix.height() * 2, pix.height()))
+                img_box.setPixmap(
+                    pix.scaled(
+                        target_w,
+                        target_h,
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                )
+        else:
+            img_box.setText("無圖片資料")
+        layout.addWidget(img_box)
+
+        det_labels = {
+            DetectionType.EXACT: "精確位置 (EXACT)",
+            DetectionType.WHOLE_SCREEN: "全螢幕 (WHOLE_SCREEN)",
+            DetectionType.IN_AREA: "指定區域 (IN_AREA)",
+        }
+        area_str = f"({cond.area.left}, {cond.area.top}) → ({cond.area.right}, {cond.area.bottom})"
+        search_str = (
+            f"({cond.detection_area.left}, {cond.detection_area.top}) → "
+            f"({cond.detection_area.right}, {cond.detection_area.bottom})"
+            if cond.detection_area is not None
+            else "未指定（依模式預設）"
+        )
+        info = QLabel(
+            f"<b>條件名稱：</b>{cond.name}（ID: #{cond.id}）<br>"
+            f"<b>圖片尺寸：</b>{size_text}<br>"
+            f"<b>擷取位置：</b>{area_str}<br>"
+            f"<b>觸發方式：</b>{'出現時觸發' if cond.should_be_detected else '消失時觸發'}　｜　"
+            f"<b>容許誤差：</b>{cond.threshold}%<br>"
+            f"<b>比對範圍：</b>{det_labels.get(cond.detection_type, str(cond.detection_type))}<br>"
+            f"<b>搜尋區域：</b>{search_str}"
+        )
+        info.setTextFormat(Qt.TextFormat.RichText)
+        info.setWordWrap(True)
+        info.setStyleSheet(
+            "background-color: #131B28; border: 1px solid #263348; border-radius: 8px; padding: 10px; line-height: 1.5;"
+        )
+        layout.addWidget(info)
+
+        btns = QHBoxLayout()
+        btn_recap = QPushButton("📷 重拍此條件圖")
+        btn_close = QPushButton("關閉")
+        btn_close.setObjectName("primaryBtn")
+        btn_recap.clicked.connect(lambda: (dlg.accept(), self._on_recapture_clicked()))
+        btn_close.clicked.connect(dlg.accept)
+        btns.addStretch()
+        btns.addWidget(btn_recap)
+        btns.addWidget(btn_close)
+        layout.addLayout(btns)
+        return dlg
 
     def _on_cond_props_changed(self) -> None:
         cond = self._current_condition()
