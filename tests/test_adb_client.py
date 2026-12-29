@@ -103,31 +103,29 @@ def test_adb_client_screenshot_actions_and_active_app(monkeypatch) -> None:
     state["focus_fail"] = True
     assert client.active_app_bundle_id(max_age_s=0.0) is None
 
-    # Verify scrcpy binary touch packet uses POINTER_ID_GENERIC_FINGER (0xFFFFFFFFFFFFFFFE)
-    import struct
+    # Verify persistent shell writes input tap/swipe commands cleanly
+    written: list[str] = []
 
-    sent_packets: list[bytes] = []
+    class _FakeStdin:
+        def write(self, s: str) -> None:
+            written.append(s)
 
-    class _FakeSock:
-        def sendall(self, data: bytes) -> None:
-            sent_packets.append(data)
+        def flush(self) -> None:
+            pass
 
-    client._ctrl_sock = _FakeSock()  # type: ignore[assignment]
+    class _FakeShell:
+        stdin = _FakeStdin()
+        stdout = object()
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            pass
+
+    client._enable_stream = True
+    client._shell_proc = _FakeShell()  # type: ignore[assignment]
     client.tap(300, 500, duration_ms=20)
-    assert len(sent_packets) == 2
-    t, act, pid, x, y, w, h, press, act_btn, btns = struct.unpack(">BBQiiHHHII", sent_packets[0])
-    assert (t, act, pid, x, y, w, h, press, act_btn, btns) == (
-        2,
-        0,
-        0xFFFFFFFFFFFFFFFE,
-        300,
-        500,
-        1080,
-        2400,
-        0xFFFF,
-        0,
-        0,
-    )
-    _, act_up, _, _, _, _, _, press_up, _, _ = struct.unpack(">BBQiiHHHII", sent_packets[1])
-    assert (act_up, press_up) == (1, 0)
+    client.swipe(100, 200, 400, 600, duration_ms=250)
+    assert written == ["input tap 300 500\n", "input swipe 100 200 400 600 250\n"]
 
