@@ -177,10 +177,12 @@ class ADBClient(DeviceDriver):
         serial: str,
         adb_path: Optional[str] = None,
         enable_stream: bool = True,
+        monitor_only: bool = True,
     ) -> None:
         self.serial = serial
         self._adb_path = adb_path or shutil.which("adb") or "adb"
         self._enable_stream = enable_stream
+        self.monitor_only = monitor_only
         self._pixel_size: tuple[int, int] = (0, 0)
         self._frame_lock = threading.Lock()
         self._latest_frame: Optional[np.ndarray] = None
@@ -312,9 +314,9 @@ class ADBClient(DeviceDriver):
                     "com.genymobile.scrcpy.Server",
                     "5.2",
                     "log_level=warn",
-                    "max_size=1080",
-                    "video_bit_rate=4000000",
-                    "max_fps=30",
+                    "max_size=720",
+                    "video_bit_rate=1500000",
+                    "max_fps=12",
                     "tunnel_forward=true",
                     "audio=false",
                     "control=false",
@@ -463,7 +465,9 @@ class ADBClient(DeviceDriver):
         return img.copy()
 
     def tap(self, x: int, y: int, duration_ms: int = 50) -> None:
-        """Inject tap (or long-press swipe when duration_ms > 120) via ADB."""
+        """Inject tap (or long-press swipe when duration_ms > 120) via ADB unless monitor_only."""
+        if self.monitor_only:
+            return
         if duration_ms > 120:
             cmd = [
                 self._adb_path,
@@ -501,7 +505,9 @@ class ADBClient(DeviceDriver):
         to_y: int,
         duration_ms: int = 300,
     ) -> None:
-        """Inject swipe gesture via ADB."""
+        """Inject swipe gesture via ADB unless monitor_only."""
+        if self.monitor_only:
+            return
         dur = max(50, int(duration_ms))
         proc = subprocess.run(
             [

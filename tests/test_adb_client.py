@@ -77,7 +77,16 @@ def test_adb_client_screenshot_actions_and_active_app(monkeypatch) -> None:
         return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
     monkeypatch.setattr("ios_klickr.device.adb_client.subprocess.run", _fake_run)
-    client = ADBClient("R5CT123456A", adb_path="/usr/bin/adb")
+    # Test monitor_only=True (default) blocks tap/swipe, and monitor_only=False allows them
+    mon = ADBClient("R5CT123456A", adb_path="/usr/bin/adb", enable_stream=False)
+    mon.connect()
+    assert mon.monitor_only is True
+    calls_before = len(calls)
+    mon.tap(100, 100)
+    mon.swipe(10, 10, 20, 20)
+    assert len(calls) == calls_before
+
+    client = ADBClient("R5CT123456A", adb_path="/usr/bin/adb", enable_stream=False, monitor_only=False)
     client.connect()
     assert client.screen_size == (1080, 2400)
 

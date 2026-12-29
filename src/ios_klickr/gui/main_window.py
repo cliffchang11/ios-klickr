@@ -972,6 +972,8 @@ class MainWindow(QMainWindow):
         if mode_idx == 4 or "Mock" in self.mode_combo.currentText():
             self._device = MockDevice(1179, 2556)
             self.canvas.set_device_screen_size(1179, 2556)
+            self.btn_run.setEnabled(True)
+            self.btn_remote_ctrl.setEnabled(True)
             self.status_label.setText("已連線：Mock 裝置 (1179x2556)")
             self._append_log("已切換為模擬裝置 (1179x2556)")
             self._on_refresh_frame()
@@ -1158,14 +1160,24 @@ class MainWindow(QMainWindow):
         w, h = client.screen_size
         self.canvas.set_device_screen_size(w, h)
         if isinstance(client, WDAClient):
+            self.btn_run.setEnabled(True)
+            self.btn_remote_ctrl.setEnabled(True)
+            self.btn_run.setToolTip("")
+            self.btn_remote_ctrl.setToolTip("")
             if self.btn_power_save.isChecked():
                 client.set_stream_fps(12)
             self.status_label.setText(f"已連線：iPhone {mode_tag} ({w}x{h}, scale={client.scale:.2f}x, MJPEG)")
             self._append_log(f"WDA 連線成功 ({mode_tag})：{w}x{h}（已啟用 MJPEG 即時串流）")
         elif isinstance(client, ADBClient):
-            tag = "scrcpy 30FPS" if client.stream_connected else "ADB RAW"
+            self.btn_run.setEnabled(False)
+            self.btn_remote_ctrl.setChecked(False)
+            self.btn_remote_ctrl.setEnabled(False)
+            self.canvas.set_remote_control(False)
+            self.btn_run.setToolTip("Android 模式僅供純監控，請在手機端使用 Klick'r")
+            self.btn_remote_ctrl.setToolTip("Android 模式僅供純監控")
+            tag = "純監控 12FPS" if client.stream_connected else "純監控 ADB"
             self.status_label.setText(f"已連線：Android {mode_tag} ({w}x{h}, {tag})")
-            self._append_log(f"Android 連線成功 ({mode_tag})：{w}x{h}（{tag}）")
+            self._append_log(f"Android 純監控模式已就緒 ({mode_tag})：{w}x{h}（{tag}，由手機端 Klick'r 執行）")
         self._on_refresh_frame()
         if not self._preview_hidden:
             self._preview_timer.start()
