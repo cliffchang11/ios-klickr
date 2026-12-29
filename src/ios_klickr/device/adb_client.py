@@ -177,7 +177,7 @@ class ADBClient(DeviceDriver):
         serial: str,
         adb_path: Optional[str] = None,
         enable_stream: bool = True,
-        monitor_only: bool = True,
+        monitor_only: bool = False,
     ) -> None:
         self.serial = serial
         self._adb_path = adb_path or shutil.which("adb") or "adb"
@@ -192,6 +192,8 @@ class ADBClient(DeviceDriver):
         self._stream_thread: Optional[threading.Thread] = None
         self._srv_proc: Optional[subprocess.Popen[bytes]] = None
         self._forward_port: Optional[int] = None
+        self._ctrl_lock = threading.Lock()
+        self._ctrl_sock: Optional[socket.socket] = None
         self._active_app_ts: float = 0.0
         self._active_app_pkg: Optional[str] = None
 
@@ -258,6 +260,13 @@ class ADBClient(DeviceDriver):
         """Stop background scrcpy stream and clean up adb forward/server."""
         self._stream_stop.set()
         self._stream_connected = False
+        with self._ctrl_lock:
+            if self._ctrl_sock is not None:
+                try:
+                    self._ctrl_sock.close()
+                except OSError:
+                    pass
+                self._ctrl_sock = None
         if self._srv_proc and self._srv_proc.poll() is None:
             self._srv_proc.terminate()
             try:
@@ -319,7 +328,7 @@ class ADBClient(DeviceDriver):
                     "max_fps=12",
                     "tunnel_forward=true",
                     "audio=false",
-                    "control=false",
+                    "control=true",
                     "cleanup=false",
                 ],
                 stdout=subprocess.DEVNULL,
@@ -328,6 +337,10 @@ class ADBClient(DeviceDriver):
             time.sleep(0.6)
             sock = socket.create_connection(("127.0.0.1", port), timeout=4.0)
             sock.settimeout(5.0)
+            ctrl = socket.create_connection(("127.0.0.1", port), timeout=4.0)
+            ctrl.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            with self._ctrl_lock:
+                self._ctrl_sock = ctrl
 
             def _recv_exact(n: int) -> Optional[bytes]:
                 buf = bytearray()
@@ -371,6 +384,13 @@ class ADBClient(DeviceDriver):
             pass
         finally:
             self._stream_connected = False
+            with self._ctrl_lock:
+                if self._ctrl_sock is not None:
+                    try:
+                        self._ctrl_sock.close()
+                    except OSError:
+                        pass
+                    self._ctrl_sock = None
             if sock is not None:
                 try:
                     sock.close()
@@ -464,9 +484,37 @@ class ADBClient(DeviceDriver):
             self.start_scrcpy_stream()
         return img.copy()
 
+    def _send_scrcpy_touch(self, action: int, x: int, y: int) -> bool:
+        """Send binary INJECT_TOUCH_EVENT (type=2) via scrcpy control socket for <2ms sync."""
+        w, h = self._pixel_size
+        if w <= 0 or h <= 0:
+            return False
+        cx = max(0, min(w - 1, int(x)))
+        cy = max(0, min(h - 1, int(y)))
+        pressure = 0xFFFF if action in (0, 2) else 0
+        buttons = 1 if action in (0, 2) else 0
+        payload = struct.pack(">BBQiiHHHII", 2, action, 1, cx, cy, w, h, pressure, 1, buttons)
+        with self._ctrl_lock:
+            if self._ctrl_sock is None:
+                return False
+            try:
+                self._ctrl_sock.sendall(payload)
+                return True
+            except OSError:
+                try:
+                    self._ctrl_sock.close()
+                except OSError:
+                    pass
+                self._ctrl_sock = None
+                return False
+
     def tap(self, x: int, y: int, duration_ms: int = 50) -> None:
-        """Inject tap (or long-press swipe when duration_ms > 120) via ADB unless monitor_only."""
+        """Inject tap via instant scrcpy control socket (fallback to ADB input)."""
         if self.monitor_only:
+            return
+        if self._send_scrcpy_touch(0, x, y):
+            time.sleep(max(0.015, duration_ms / 1000.0))
+            self._send_scrcpy_touch(1, x, y)
             return
         if duration_ms > 120:
             cmd = [
@@ -505,10 +553,21 @@ class ADBClient(DeviceDriver):
         to_y: int,
         duration_ms: int = 300,
     ) -> None:
-        """Inject swipe gesture via ADB unless monitor_only."""
+        """Inject swipe via instant scrcpy control socket (fallback to ADB input)."""
         if self.monitor_only:
             return
         dur = max(50, int(duration_ms))
+        if self._send_scrcpy_touch(0, from_x, from_y):
+            steps = max(4, min(20, dur // 20))
+            step_sleep = (dur / 1000.0) / steps
+            for i in range(1, steps + 1):
+                t = i / steps
+                mx = int(round(from_x + (to_x - from_x) * t))
+                my = int(round(from_y + (to_y - from_y) * t))
+                time.sleep(step_sleep)
+                self._send_scrcpy_touch(2, mx, my)
+            self._send_scrcpy_touch(1, to_x, to_y)
+            return
         proc = subprocess.run(
             [
                 self._adb_path,

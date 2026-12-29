@@ -1170,14 +1170,12 @@ class MainWindow(QMainWindow):
             self._append_log(f"WDA 連線成功 ({mode_tag})：{w}x{h}（已啟用 MJPEG 即時串流）")
         elif isinstance(client, ADBClient):
             self.btn_run.setEnabled(False)
-            self.btn_remote_ctrl.setChecked(False)
-            self.btn_remote_ctrl.setEnabled(False)
-            self.canvas.set_remote_control(False)
-            self.btn_run.setToolTip("Android 模式僅供純監控，請在手機端使用 Klick'r")
-            self.btn_remote_ctrl.setToolTip("Android 模式僅供純監控")
-            tag = "純監控 12FPS" if client.stream_connected else "純監控 ADB"
+            self.btn_remote_ctrl.setEnabled(True)
+            self.btn_run.setToolTip("Android 模式不執行電腦端腳本，請使用手機端 Klick'r")
+            self.btn_remote_ctrl.setToolTip("開啟後可用滑鼠直接同步點擊／滑動 Android 手機")
+            tag = "scrcpy 12FPS + 同步滑鼠" if client.stream_connected else "ADB"
             self.status_label.setText(f"已連線：Android {mode_tag} ({w}x{h}, {tag})")
-            self._append_log(f"Android 純監控模式已就緒 ({mode_tag})：{w}x{h}（{tag}，由手機端 Klick'r 執行）")
+            self._append_log(f"Android 連線就緒 ({mode_tag})：{w}x{h}（{tag}）")
         self._on_refresh_frame()
         if not self._preview_hidden:
             self._preview_timer.start()
