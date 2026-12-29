@@ -39,7 +39,7 @@ def test_main_window_mock_connect_and_load_scenario(tmp_path: Path) -> None:
     _get_app()
     sample_zip = _make_gui_zip(tmp_path / "gui.zip")
     win = MainWindow()
-    win.mode_combo.setCurrentIndex(2)  # Mock 1179x2556
+    win.mode_combo.setCurrentIndex(4)  # Mock 1179x2556
     win._on_connect()
     assert "Mock" in win.status_label.text()
 
@@ -77,7 +77,7 @@ def test_main_window_auto_loads_last_scenario(tmp_path: Path) -> None:
     assert win2._scenario is not None
     assert win2.event_list.count() == 1
     # Connecting device should automatically rescale to device screen_size
-    win2.mode_combo.setCurrentIndex(2)
+    win2.mode_combo.setCurrentIndex(4)
     win2._on_connect()
     assert win2._scenario.screen_width == 1179
     assert win2._scenario.screen_height == 2556
@@ -116,7 +116,7 @@ def test_screen_canvas_remote_mouse_control() -> None:
 
     app = _get_app()
     win = MainWindow()
-    win.mode_combo.setCurrentIndex(2)  # Mock 1179x2556
+    win.mode_combo.setCurrentIndex(4)  # Mock 1179x2556
     win._on_connect()
     win.show()
     app.processEvents()

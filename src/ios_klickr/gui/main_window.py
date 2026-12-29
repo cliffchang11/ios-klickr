@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QGroupBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -38,6 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..device.adb_client import ADBClient, ADBConnector, ADBDeviceInfo
 from ..device.base import DeviceDriver
 from ..device.ios_connector import ConnectedDevice, IOSConnector
 from ..device.wda_client import WDAClient
@@ -115,7 +117,9 @@ class MainWindow(QMainWindow):
         self.resize(1280, 840)
 
         self._connector = IOSConnector()
+        self._adb_connector = ADBConnector()
         self._device: Optional[DeviceDriver] = None
+        self._adb_refresh_busy = False
         self._connected_wifi_dev: Optional[tuple[str, str]] = None
         self._connected_usb_dev: Optional[ConnectedDevice] = None
         self._scenario: Optional[Scenario] = None
@@ -176,7 +180,15 @@ class MainWindow(QMainWindow):
 
         # Group 1: Device connection
         self.mode_combo = QComboBox()
-        self.mode_combo.addItems(["iPhone (USB WDA)", "iPhone (Wi-Fi WDA)", "模擬裝置 (Mock 1179x2556)"])
+        self.mode_combo.addItems(
+            [
+                "iPhone (USB WDA)",
+                "iPhone (Wi-Fi WDA)",
+                "Android (USB ADB)",
+                "Android (Wi-Fi ADB)",
+                "模擬裝置 (Mock 1179x2556)",
+            ]
+        )
         self.btn_connect = QPushButton("連線裝置")
         self.btn_connect.setObjectName("primaryBtn")
 
@@ -875,34 +887,89 @@ class MainWindow(QMainWindow):
     def _on_usb_check(self) -> None:
         devices = self._connector.list_devices()
         wifi_devs = self._connector.discover_wifi_devices()
-        if not devices and not wifi_devs:
+        adb_devs = self._adb_connector.list_devices()
+        if not devices and not wifi_devs and not adb_devs:
             QMessageBox.information(
                 self,
                 "裝置檢查",
-                "未偵測到 USB 或 Wi-Fi 連線的 iPhone。\n請確認已插線、解鎖手機並點擊「信任這台電腦」。",
+                "未偵測到 iPhone 或 Android 裝置。\n"
+                "• iPhone：請確認已插線、解鎖手機並點擊「信任這台電腦」。\n"
+                "• Android：請開啟「開發人員選項 → USB 偵錯」。",
             )
             return
         lines = []
         for d in devices:
             wda_ok = "已安裝" if self._connector.has_wda_installed(d.udid) else "尚未安裝"
             lines.append(
-                f"【USB】{d.name} ({d.product_type}, iOS {d.ios_version})\n"
+                f"【iPhone USB】{d.name} ({d.product_type}, iOS {d.ios_version})\n"
                 f"UDID：{d.udid}\nWDA 狀態：{wda_ok}"
             )
         for udid, ip in wifi_devs:
-            lines.append(f"【Wi-Fi】IP：{ip}\nUDID：{udid}")
-        QMessageBox.information(self, "已偵測到 iOS 裝置", "\n\n".join(lines))
+            lines.append(f"【iPhone Wi-Fi】IP：{ip}\nUDID：{udid}")
+        for ad in adb_devs:
+            kind = "Android Wi-Fi" if ad.is_wifi else "Android USB"
+            lines.append(f"【{kind}】{ad.model}\nSerial：{ad.serial}")
+        QMessageBox.information(self, "已偵測到裝置", "\n\n".join(lines))
         for d in devices:
             if not self._connector.has_wda_installed(d.udid):
                 self._maybe_offer_wda_install(d, auto_connect_after=False)
                 break
 
+    def _choose_adb_usb_device(self, devices: list[ADBDeviceInfo]) -> Optional[ADBDeviceInfo]:
+        if len(devices) == 1:
+            return devices[0]
+        labels = [f"🤖 {d.model}  ({d.serial})" for d in devices]
+        idx = self._pick_from_list_dialog(
+            "選擇要連線的 Android USB 手機",
+            f"偵測到 {len(devices)} 支 Android 手機，請雙擊或選擇要連線的裝置：",
+            labels,
+        )
+        return devices[idx] if idx is not None else None
+
+    def _choose_adb_wifi_target(self) -> Optional[tuple[Optional[str], str]]:
+        """Return (existing_serial_or_None, ip_or_target) for Android Wi-Fi ADB."""
+        online_wifi = [d for d in self._adb_connector.list_devices() if d.is_wifi]
+        remembered = self._adb_connector.get_remembered_wifi_targets()
+        options: list[tuple[Optional[str], str, str]] = []
+        seen_ips: set[str] = set()
+        for d in online_wifi:
+            ip = d.serial.split(":", 1)[0]
+            seen_ips.add(ip)
+            options.append((d.serial, ip, f"🤖 {d.model} (已連線 {d.serial})"))
+        for model, ip in remembered:
+            if ip not in seen_ips:
+                seen_ips.add(ip)
+                options.append((None, ip, f"🤖 {model} (記憶 IP: {ip})"))
+
+        if options:
+            labels = [lbl for _, _, lbl in options] + ["➕ 手動輸入其他 IP 位址..."]
+            idx = self._pick_from_list_dialog(
+                "選擇 Android Wi-Fi 手機",
+                "請雙擊或選擇要連線的 Android 裝置：",
+                labels,
+            )
+            if idx is None:
+                return None
+            if idx < len(options):
+                serial, ip, _ = options[idx]
+                return (serial, ip)
+
+        ip_text, ok = QInputDialog.getText(
+            self,
+            "連線 Android Wi-Fi ADB",
+            "請輸入 Android 手機的 Wi-Fi IP（例如 10.10.52.88）：\n"
+            "提示：先插 USB 線連過一次，程式會自動開啟無線除錯並記住 IP。",
+        )
+        ip_clean = ip_text.strip()
+        return (None, ip_clean) if ok and ip_clean else None
+
     def _on_connect(self) -> None:
         self._preview_timer.stop()
-        if isinstance(self._device, WDAClient):
+        if isinstance(self._device, (WDAClient, ADBClient)):
             self._device.close()
 
-        if self.mode_combo.currentIndex() == 2:
+        mode_idx = self.mode_combo.currentIndex()
+        if mode_idx == 4 or "Mock" in self.mode_combo.currentText():
             self._device = MockDevice(1179, 2556)
             self.canvas.set_device_screen_size(1179, 2556)
             self.status_label.setText("已連線：Mock 裝置 (1179x2556)")
@@ -911,11 +978,34 @@ class MainWindow(QMainWindow):
             self._ensure_scenario_matches_device()
             return
 
-        mode_idx = self.mode_combo.currentIndex()
         selected_usb: Optional[ConnectedDevice] = None
         selected_wifi: Optional[tuple[str, str]] = None
+        selected_adb_usb: Optional[ADBDeviceInfo] = None
+        selected_adb_wifi: Optional[tuple[Optional[str], str]] = None
 
-        if mode_idx == 1:
+        if mode_idx == 2:
+            if not self._adb_connector.is_available():
+                QMessageBox.warning(self, "找不到 ADB", "系統找不到 `adb` 指令，請先安裝 Android Platform Tools。")
+                return
+            adb_devs = [d for d in self._adb_connector.list_devices() if not d.is_wifi]
+            if not adb_devs:
+                QMessageBox.warning(
+                    self,
+                    "找不到 Android USB 裝置",
+                    "未偵測到 Android USB 手機。\n請確認手機已開啟「開發人員選項 → USB 偵錯」，並在手機上點「一律允許」。",
+                )
+                return
+            selected_adb_usb = self._choose_adb_usb_device(adb_devs)
+            if selected_adb_usb is None:
+                return
+        elif mode_idx == 3:
+            if not self._adb_connector.is_available():
+                QMessageBox.warning(self, "找不到 ADB", "系統找不到 `adb` 指令，請先安裝 Android Platform Tools。")
+                return
+            selected_adb_wifi = self._choose_adb_wifi_target()
+            if selected_adb_wifi is None:
+                return
+        elif mode_idx == 1:
             wifi_devs = self._connector.discover_wifi_devices()
             if not wifi_devs:
                 QMessageBox.warning(
@@ -948,14 +1038,40 @@ class MainWindow(QMainWindow):
         self.btn_connect.setEnabled(False)
         self.connect_progress.setValue(10)
         self.connect_progress.setVisible(True)
-        self.status_label.setText("⏳ [10%] 正在準備連線...")
-        self._append_log("正在背景自動配對、確認 Wi-Fi 權限、掛載映像檔並啟動 WDA...")
+        if mode_idx in (2, 3):
+            self.status_label.setText("⏳ [10%] 正在連線 Android ADB...")
+            self._append_log("正在背景連線 Android ADB 裝置...")
+        else:
+            self.status_label.setText("⏳ [10%] 正在準備連線...")
+            self._append_log("正在背景自動配對、確認 Wi-Fi 權限、掛載映像檔並啟動 WDA...")
 
         def _emit_progress(pct: int, msg: str) -> None:
             self._bridge.connect_progress_signal.emit(pct, msg)
 
         def _connect_worker() -> None:
             try:
+                if mode_idx == 2 and selected_adb_usb is not None:
+                    ip = self._adb_connector.prepare_usb_wifi(selected_adb_usb, on_progress=_emit_progress)
+                    _emit_progress(75, f"正在建立 {selected_adb_usb.model} 畫面連線...")
+                    adb_client = ADBClient(selected_adb_usb.serial)
+                    adb_client.connect()
+                    _emit_progress(100, "連線成功！")
+                    tag = f"USB {selected_adb_usb.model}" + (f" (Wi-Fi {ip} 已待機)" if ip else "")
+                    self._bridge.connect_done_signal.emit(adb_client, tag, "")
+                    return
+
+                if mode_idx == 3 and selected_adb_wifi is not None:
+                    existing_serial, target_ip = selected_adb_wifi
+                    _emit_progress(40, f"正在連線 Android Wi-Fi {target_ip}...")
+                    serial = existing_serial or self._adb_connector.connect_wifi(target_ip)
+                    _emit_progress(75, "正在讀取螢幕解析度與截圖測試...")
+                    adb_client = ADBClient(serial)
+                    adb_client.connect()
+                    self._adb_connector.record_device(serial, ip=target_ip.split(":", 1)[0])
+                    _emit_progress(100, "連線成功！")
+                    self._bridge.connect_done_signal.emit(adb_client, f"Wi-Fi {target_ip}", "")
+                    return
+
                 if mode_idx == 1 and selected_wifi is not None:
                     udid, ip = selected_wifi
                     ok = self._connector.ensure_wifi_wda_running(udid, ip, on_progress=_emit_progress)
@@ -1017,7 +1133,7 @@ class MainWindow(QMainWindow):
         self.connect_progress.setValue(max(0, min(100, pct)))
         self.status_label.setText(f"⏳ [{pct}%] {msg}")
 
-    def _on_connect_finished(self, client: Optional[WDAClient], mode_tag: str, err: str) -> None:
+    def _on_connect_finished(self, client: Optional[DeviceDriver], mode_tag: str, err: str) -> None:
         self.btn_connect.setEnabled(True)
         self.connect_progress.setVisible(False)
         if err or client is None:
@@ -1036,22 +1152,45 @@ class MainWindow(QMainWindow):
                 if ans == QMessageBox.StandardButton.Yes:
                     self._start_wda_install(self._connected_usb_dev, auto_connect_after=True)
                     return
-            QMessageBox.warning(self, "WDA 連線失敗", f"無法連線至 WebDriverAgent：\n{err}")
+            QMessageBox.warning(self, "裝置連線失敗", f"無法連線至裝置：\n{err}")
             return
-        if self.btn_power_save.isChecked():
-            client.set_stream_fps(12)
         self._device = client
         w, h = client.screen_size
         self.canvas.set_device_screen_size(w, h)
-        self.status_label.setText(f"已連線：iPhone {mode_tag} ({w}x{h}, scale={client.scale:.2f}x, MJPEG)")
-        self._append_log(f"WDA 連線成功 ({mode_tag})：{w}x{h}（已啟用 MJPEG 即時串流）")
+        if isinstance(client, WDAClient):
+            if self.btn_power_save.isChecked():
+                client.set_stream_fps(12)
+            self.status_label.setText(f"已連線：iPhone {mode_tag} ({w}x{h}, scale={client.scale:.2f}x, MJPEG)")
+            self._append_log(f"WDA 連線成功 ({mode_tag})：{w}x{h}（已啟用 MJPEG 即時串流）")
+        elif isinstance(client, ADBClient):
+            self.status_label.setText(f"已連線：Android {mode_tag} ({w}x{h}, ADB)")
+            self._append_log(f"Android ADB 連線成功 ({mode_tag})：{w}x{h}")
         self._on_refresh_frame()
         if not self._preview_hidden:
             self._preview_timer.start()
         self._ensure_scenario_matches_device()
 
     def _on_preview_tick(self) -> None:
-        if self._preview_hidden or not isinstance(self._device, WDAClient):
+        if self._preview_hidden:
+            return
+        if isinstance(self._device, ADBClient):
+            if self._adb_refresh_busy or (self._exec_thread and self._exec_thread.is_alive()):
+                return
+            self._adb_refresh_busy = True
+            dev = self._device
+
+            def _adb_tick() -> None:
+                try:
+                    frame = dev.screenshot()
+                    self._bridge.refresh_done_signal.emit(frame, "")
+                except Exception:  # noqa: BLE001
+                    pass
+                finally:
+                    self._adb_refresh_busy = False
+
+            threading.Thread(target=_adb_tick, daemon=True).start()
+            return
+        if not isinstance(self._device, WDAClient):
             return
         ts = self._device.latest_frame_timestamp()
         if ts <= self._last_preview_ts:
@@ -1065,7 +1204,7 @@ class MainWindow(QMainWindow):
     def _on_refresh_frame(self) -> None:
         if not self._device:
             return
-        if not isinstance(self._device, WDAClient):
+        if not isinstance(self._device, (WDAClient, ADBClient)):
             try:
                 frame = self._device.screenshot()
                 self.canvas.set_frame(frame)
