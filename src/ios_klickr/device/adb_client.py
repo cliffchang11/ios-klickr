@@ -142,11 +142,14 @@ class ADBConnector:
         port: int = 5555,
         on_progress: Optional[Callable[[int, str], None]] = None,
     ) -> Optional[str]:
-        """Enable `adb tcpip <port>` on USB device and save its Wi-Fi IP for future wireless use."""
+        """Enable `adb tcpip <port>` on USB device, wait for adbd restart, and save its Wi-Fi IP."""
         if on_progress:
             on_progress(35, f"讀取 {device.model} Wi-Fi IP 與開啟無線 ADB...")
         ip = self.get_device_wifi_ip(device.serial)
         self._run_adb("-s", device.serial, "tcpip", str(port), timeout=6.0)
+        if on_progress:
+            on_progress(55, "等待手機端 ADB 重新就緒...")
+        self._run_adb("-s", device.serial, "wait-for-device", timeout=8.0)
         if ip:
             self.record_device(device.serial, model=device.model, ip=ip)
         return ip
@@ -315,3 +318,4 @@ class ADBClient(DeviceDriver):
     def close(self) -> None:
         """No persistent background stream to tear down."""
         return
+

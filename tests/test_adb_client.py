@@ -50,6 +50,7 @@ def test_adb_connector_lists_usb_and_enables_wifi(monkeypatch, tmp_path) -> None
 
     ip = conn.prepare_usb_wifi(devs[0])
     assert ip == "10.10.52.88"
+    assert any("wait-for-device" in c for c in calls)
     assert conn.get_remembered_wifi_targets() == [("SM S9080", "10.10.52.88")]
 
     assert conn.connect_wifi("10.10.52.88") == "10.10.52.88:5555"
@@ -92,3 +93,4 @@ def test_adb_client_screenshot_actions_and_active_app(monkeypatch) -> None:
     assert client.active_app_bundle_id() == "com.nianticlabs.monsterhunter"
     state["focus_fail"] = True
     assert client.active_app_bundle_id(max_age_s=0.0) is None
+
