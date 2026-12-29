@@ -492,8 +492,11 @@ class ADBClient(DeviceDriver):
         cx = max(0, min(w - 1, int(x)))
         cy = max(0, min(h - 1, int(y)))
         pressure = 0xFFFF if action in (0, 2) else 0
-        buttons = 1 if action in (0, 2) else 0
-        payload = struct.pack(">BBQiiHHHII", 2, action, 1, cx, cy, w, h, pressure, 1, buttons)
+        # POINTER_ID_GENERIC_FINGER = -2 (0xFFFFFFFFFFFFFFFE) with actionButton=0, buttons=0
+        # ensures Android treats it as a real touchscreen finger rather than a mouse pointer.
+        payload = struct.pack(
+            ">BBQiiHHHII", 2, action, 0xFFFFFFFFFFFFFFFE, cx, cy, w, h, pressure, 0, 0
+        )
         with self._ctrl_lock:
             if self._ctrl_sock is None:
                 return False

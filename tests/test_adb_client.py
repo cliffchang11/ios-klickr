@@ -103,3 +103,31 @@ def test_adb_client_screenshot_actions_and_active_app(monkeypatch) -> None:
     state["focus_fail"] = True
     assert client.active_app_bundle_id(max_age_s=0.0) is None
 
+    # Verify scrcpy binary touch packet uses POINTER_ID_GENERIC_FINGER (0xFFFFFFFFFFFFFFFE)
+    import struct
+
+    sent_packets: list[bytes] = []
+
+    class _FakeSock:
+        def sendall(self, data: bytes) -> None:
+            sent_packets.append(data)
+
+    client._ctrl_sock = _FakeSock()  # type: ignore[assignment]
+    client.tap(300, 500, duration_ms=20)
+    assert len(sent_packets) == 2
+    t, act, pid, x, y, w, h, press, act_btn, btns = struct.unpack(">BBQiiHHHII", sent_packets[0])
+    assert (t, act, pid, x, y, w, h, press, act_btn, btns) == (
+        2,
+        0,
+        0xFFFFFFFFFFFFFFFE,
+        300,
+        500,
+        1080,
+        2400,
+        0xFFFF,
+        0,
+        0,
+    )
+    _, act_up, _, _, _, _, _, press_up, _, _ = struct.unpack(">BBQiiHHHII", sent_packets[1])
+    assert (act_up, press_up) == (1, 0)
+
