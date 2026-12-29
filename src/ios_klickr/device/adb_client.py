@@ -150,6 +150,7 @@ class ADBConnector:
         if on_progress:
             on_progress(55, "等待手機端 ADB 重新就緒...")
         self._run_adb("-s", device.serial, "wait-for-device", timeout=8.0)
+        time.sleep(0.4)
         if ip:
             self.record_device(device.serial, model=device.model, ip=ip)
         return ip
@@ -196,7 +197,19 @@ class ADBClient(DeviceDriver):
         )
         if m:
             self._pixel_size = (int(m.group(1)), int(m.group(2)))
-        img = self.screenshot()
+        try:
+            img = self.screenshot()
+        except ADBError as exc:
+            if not any(k in str(exc).lower() for k in ("not found", "offline")):
+                raise
+            subprocess.run(
+                [self._adb_path, "-s", self.serial, "wait-for-device"],
+                capture_output=True,
+                timeout=6.0,
+                check=False,
+            )
+            time.sleep(0.5)
+            img = self.screenshot()
         if self._pixel_size == (0, 0):
             self._pixel_size = (img.shape[1], img.shape[0])
 
