@@ -247,7 +247,7 @@ class ADBClient(DeviceDriver):
             target=self._scrcpy_loop, args=(server_jar,), daemon=True
         )
         self._stream_thread.start()
-        deadline = time.monotonic() + 4.0
+        deadline = time.monotonic() + 8.0
         while time.monotonic() < deadline:
             if self._stream_connected and self._latest_frame is not None:
                 return True
@@ -297,17 +297,17 @@ class ADBClient(DeviceDriver):
 
         sock: Optional[socket.socket] = None
         try:
-            subprocess.run(
-                [self._adb_path, "-s", self.serial, "shell", "pkill", "-f", "com.genymobile.scrcpy.Server"],
-                capture_output=True,
-                timeout=3.0,
-                check=False,
-            )
             chk = subprocess.run(
-                [self._adb_path, "-s", self.serial, "shell", "ls", "-l", "/data/local/tmp/scrcpy-server.jar"],
+                [
+                    self._adb_path,
+                    "-s",
+                    self.serial,
+                    "shell",
+                    "pkill -f '[c]om.genymobile.scrcpy.Server' >/dev/null 2>&1; ls -l /data/local/tmp/scrcpy-server.jar",
+                ],
                 capture_output=True,
                 text=True,
-                timeout=4.0,
+                timeout=5.0,
                 check=False,
             )
             jar_size = str(server_jar.stat().st_size)
@@ -349,8 +349,24 @@ class ADBClient(DeviceDriver):
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            time.sleep(0.6)
-            sock = socket.create_connection(("127.0.0.1", port), timeout=4.0)
+            first_byte: Optional[bytes] = None
+            for _ in range(25):
+                if self._stream_stop.is_set() or self._srv_proc.poll() is not None:
+                    break
+                time.sleep(0.2)
+                try:
+                    cand = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+                    cand.settimeout(2.0)
+                    b1 = cand.recv(1)
+                    if b1:
+                        sock = cand
+                        first_byte = b1
+                        break
+                    cand.close()
+                except OSError:
+                    pass
+            if sock is None or first_byte is None:
+                return
             sock.settimeout(5.0)
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
@@ -366,7 +382,7 @@ class ADBClient(DeviceDriver):
                     buf.extend(chunk)
                 return bytes(buf) if len(buf) == n else None
 
-            if _recv_exact(81) is None:
+            if _recv_exact(80) is None:
                 return
             codec = av.CodecContext.create("h264", "r")
             codec.flags |= av.codec.context.Flags.low_delay
