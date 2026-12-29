@@ -1163,8 +1163,9 @@ class MainWindow(QMainWindow):
             self.status_label.setText(f"已連線：iPhone {mode_tag} ({w}x{h}, scale={client.scale:.2f}x, MJPEG)")
             self._append_log(f"WDA 連線成功 ({mode_tag})：{w}x{h}（已啟用 MJPEG 即時串流）")
         elif isinstance(client, ADBClient):
-            self.status_label.setText(f"已連線：Android {mode_tag} ({w}x{h}, ADB)")
-            self._append_log(f"Android ADB 連線成功 ({mode_tag})：{w}x{h}")
+            tag = "scrcpy 30FPS" if client.stream_connected else "ADB RAW"
+            self.status_label.setText(f"已連線：Android {mode_tag} ({w}x{h}, {tag})")
+            self._append_log(f"Android 連線成功 ({mode_tag})：{w}x{h}（{tag}）")
         self._on_refresh_frame()
         if not self._preview_hidden:
             self._preview_timer.start()
@@ -1173,7 +1174,7 @@ class MainWindow(QMainWindow):
     def _on_preview_tick(self) -> None:
         if self._preview_hidden:
             return
-        if isinstance(self._device, ADBClient):
+        if isinstance(self._device, ADBClient) and not self._device.stream_connected:
             if self._adb_refresh_busy or (self._exec_thread and self._exec_thread.is_alive()):
                 return
             self._adb_refresh_busy = True
@@ -1190,7 +1191,7 @@ class MainWindow(QMainWindow):
 
             threading.Thread(target=_adb_tick, daemon=True).start()
             return
-        if not isinstance(self._device, WDAClient):
+        if not isinstance(self._device, (WDAClient, ADBClient)):
             return
         ts = self._device.latest_frame_timestamp()
         if ts <= self._last_preview_ts:
@@ -1230,7 +1231,9 @@ class MainWindow(QMainWindow):
             self._append_log(f"[錯誤] 刷新畫面失敗：{err}")
             return
         self._last_preview_ts = (
-            self._device.latest_frame_timestamp() if isinstance(self._device, WDAClient) else 0.0
+            self._device.latest_frame_timestamp()
+            if isinstance(self._device, (WDAClient, ADBClient))
+            else 0.0
         )
         self.canvas.set_frame(frame)
 

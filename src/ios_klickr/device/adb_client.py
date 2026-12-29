@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 import re
 import shutil
+import socket
+import struct
 import subprocess
 import threading
 import time
@@ -168,14 +170,26 @@ class ADBConnector:
 
 
 class ADBClient(DeviceDriver):
-    """DeviceDriver implementation for Android devices over ADB."""
+    """DeviceDriver implementation for Android devices over ADB + scrcpy H.264 stream."""
 
-    def __init__(self, serial: str, adb_path: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        serial: str,
+        adb_path: Optional[str] = None,
+        enable_stream: bool = True,
+    ) -> None:
         self.serial = serial
         self._adb_path = adb_path or shutil.which("adb") or "adb"
+        self._enable_stream = enable_stream
         self._pixel_size: tuple[int, int] = (0, 0)
         self._frame_lock = threading.Lock()
         self._latest_frame: Optional[np.ndarray] = None
+        self._latest_frame_ts: float = 0.0
+        self._stream_connected: bool = False
+        self._stream_stop = threading.Event()
+        self._stream_thread: Optional[threading.Thread] = None
+        self._srv_proc: Optional[subprocess.Popen[bytes]] = None
+        self._forward_port: Optional[int] = None
         self._active_app_ts: float = 0.0
         self._active_app_pkg: Optional[str] = None
 
@@ -183,8 +197,186 @@ class ADBClient(DeviceDriver):
     def screen_size(self) -> tuple[int, int]:
         return self._pixel_size
 
+    @property
+    def stream_connected(self) -> bool:
+        return self._stream_connected
+
+    def latest_frame_timestamp(self) -> float:
+        """Return monotonic timestamp of the latest decoded stream frame."""
+        with self._frame_lock:
+            return self._latest_frame_ts
+
+    def get_latest_frame(self, copy: bool = True) -> Optional[np.ndarray]:
+        """Return latest decoded stream frame if stream is connected or fresh."""
+        with self._frame_lock:
+            if self._latest_frame is None:
+                return None
+            if not (self._stream_connected or (time.monotonic() - self._latest_frame_ts) < 5.0):
+                return None
+            return self._latest_frame.copy() if copy else self._latest_frame
+
+    @staticmethod
+    def _find_scrcpy_server() -> Optional[Path]:
+        candidate = Path(__file__).resolve().parents[3] / "tools" / "scrcpy-server"
+        return candidate if candidate.is_file() else None
+
+    @staticmethod
+    def _find_free_port() -> int:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            return int(s.getsockname()[1])
+
+    def start_scrcpy_stream(self) -> bool:
+        """Start background scrcpy 5.2 H.264 stream decoded via PyAV for 30 FPS preview & matching."""
+        if self._stream_thread and self._stream_thread.is_alive():
+            return self._stream_connected
+        server_jar = self._find_scrcpy_server()
+        if server_jar is None:
+            return False
+        try:
+            import av  # noqa: F401
+        except ImportError:
+            return False
+
+        self._stream_stop.clear()
+        self._stream_thread = threading.Thread(
+            target=self._scrcpy_loop, args=(server_jar,), daemon=True
+        )
+        self._stream_thread.start()
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline:
+            if self._stream_connected and self._latest_frame is not None:
+                return True
+            if self._stream_stop.is_set():
+                break
+            time.sleep(0.05)
+        return self._stream_connected
+
+    def stop_scrcpy_stream(self) -> None:
+        """Stop background scrcpy stream and clean up adb forward/server."""
+        self._stream_stop.set()
+        self._stream_connected = False
+        if self._srv_proc and self._srv_proc.poll() is None:
+            self._srv_proc.terminate()
+            try:
+                self._srv_proc.wait(timeout=1.5)
+            except subprocess.TimeoutExpired:
+                self._srv_proc.kill()
+        self._srv_proc = None
+        if self._forward_port is not None:
+            subprocess.run(
+                [self._adb_path, "-s", self.serial, "forward", "--remove", f"tcp:{self._forward_port}"],
+                capture_output=True,
+                timeout=3.0,
+                check=False,
+            )
+            self._forward_port = None
+        if self._stream_thread and self._stream_thread.is_alive():
+            self._stream_thread.join(timeout=1.5)
+        self._stream_thread = None
+
+    def _scrcpy_loop(self, server_jar: Path) -> None:
+        import av
+
+        sock: Optional[socket.socket] = None
+        try:
+            subprocess.run(
+                [self._adb_path, "-s", self.serial, "shell", "pkill", "-f", "com.genymobile.scrcpy.Server"],
+                capture_output=True,
+                timeout=3.0,
+                check=False,
+            )
+            subprocess.run(
+                [self._adb_path, "-s", self.serial, "push", str(server_jar), "/data/local/tmp/scrcpy-server.jar"],
+                capture_output=True,
+                timeout=10.0,
+                check=True,
+            )
+            port = self._find_free_port()
+            self._forward_port = port
+            subprocess.run(
+                [self._adb_path, "-s", self.serial, "forward", f"tcp:{port}", "localabstract:scrcpy"],
+                capture_output=True,
+                timeout=4.0,
+                check=True,
+            )
+            self._srv_proc = subprocess.Popen(
+                [
+                    self._adb_path,
+                    "-s",
+                    self.serial,
+                    "shell",
+                    "CLASSPATH=/data/local/tmp/scrcpy-server.jar",
+                    "app_process",
+                    "/",
+                    "com.genymobile.scrcpy.Server",
+                    "5.2",
+                    "log_level=warn",
+                    "max_size=1080",
+                    "video_bit_rate=4000000",
+                    "max_fps=30",
+                    "tunnel_forward=true",
+                    "audio=false",
+                    "control=false",
+                    "cleanup=false",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            time.sleep(0.6)
+            sock = socket.create_connection(("127.0.0.1", port), timeout=4.0)
+            sock.settimeout(5.0)
+
+            def _recv_exact(n: int) -> Optional[bytes]:
+                buf = bytearray()
+                while len(buf) < n and not self._stream_stop.is_set():
+                    try:
+                        chunk = sock.recv(n - len(buf))
+                    except socket.timeout:
+                        continue
+                    if not chunk:
+                        return None
+                    buf.extend(chunk)
+                return bytes(buf) if len(buf) == n else None
+
+            if _recv_exact(81) is None:
+                return
+            codec = av.CodecContext.create("h264", "r")
+            cfg = b""
+            self._stream_connected = True
+            while not self._stream_stop.is_set():
+                meta = _recv_exact(12)
+                if not meta:
+                    break
+                pts, sz = struct.unpack(">QI", meta)
+                if sz <= 0 or sz > 16_000_000:
+                    break
+                pkt = _recv_exact(sz)
+                if not pkt:
+                    break
+                if pts & (1 << 62):
+                    cfg = pkt
+                    continue
+                if cfg:
+                    pkt = cfg + pkt
+                    cfg = b""
+                for frame in codec.decode(av.Packet(pkt)):
+                    arr = frame.to_ndarray(format="bgr24")
+                    with self._frame_lock:
+                        self._latest_frame = arr
+                        self._latest_frame_ts = time.monotonic()
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            self._stream_connected = False
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+
     def connect(self) -> None:
-        """Verify device reachability and cache screen resolution."""
+        """Verify device reachability, cache screen resolution, and start scrcpy stream if available."""
         proc = subprocess.run(
             [self._adb_path, "-s", self.serial, "shell", "wm", "size"],
             capture_output=True,
@@ -197,24 +389,45 @@ class ADBClient(DeviceDriver):
         )
         if m:
             self._pixel_size = (int(m.group(1)), int(m.group(2)))
-        try:
-            img = self.screenshot()
-        except ADBError as exc:
-            if not any(k in str(exc).lower() for k in ("not found", "offline")):
-                raise
-            subprocess.run(
-                [self._adb_path, "-s", self.serial, "wait-for-device"],
-                capture_output=True,
-                timeout=6.0,
-                check=False,
-            )
-            time.sleep(0.5)
-            img = self.screenshot()
-        if self._pixel_size == (0, 0):
-            self._pixel_size = (img.shape[1], img.shape[0])
+        if self._enable_stream:
+            self.start_scrcpy_stream()
+        if self._pixel_size == (0, 0) or self._latest_frame is None:
+            try:
+                img = self._capture_screencap()
+            except ADBError as exc:
+                if not any(k in str(exc).lower() for k in ("not found", "offline")):
+                    raise
+                subprocess.run(
+                    [self._adb_path, "-s", self.serial, "wait-for-device"],
+                    capture_output=True,
+                    timeout=6.0,
+                    check=False,
+                )
+                time.sleep(0.5)
+                img = self._capture_screencap()
+            if self._pixel_size == (0, 0):
+                self._pixel_size = (img.shape[1], img.shape[0])
 
-    def screenshot(self) -> np.ndarray:
-        """Capture current Android screen via `adb exec-out screencap -p`."""
+    def _capture_screencap(self) -> np.ndarray:
+        """Capture screenshot via RAW `adb exec-out screencap` (2x faster than PNG), fallback to PNG."""
+        raw_proc = subprocess.run(
+            [self._adb_path, "-s", self.serial, "exec-out", "screencap"],
+            capture_output=True,
+            timeout=6.0,
+            check=False,
+        )
+        if raw_proc.returncode == 0 and len(raw_proc.stdout) >= 16:
+            w, h, _fmt = struct.unpack_from("<III", raw_proc.stdout, 0)
+            expected = w * h * 4
+            if w > 0 and h > 0 and len(raw_proc.stdout) >= 12 + expected:
+                rgba = np.frombuffer(raw_proc.stdout, dtype=np.uint8, count=expected, offset=12).reshape((h, w, 4))
+                bgr = cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
+                self._pixel_size = (w, h)
+                with self._frame_lock:
+                    self._latest_frame = bgr
+                    self._latest_frame_ts = time.monotonic()
+                return bgr
+
         proc = subprocess.run(
             [self._adb_path, "-s", self.serial, "exec-out", "screencap", "-p"],
             capture_output=True,
@@ -231,11 +444,23 @@ class ADBClient(DeviceDriver):
         self._pixel_size = (img.shape[1], img.shape[0])
         with self._frame_lock:
             self._latest_frame = img
+            self._latest_frame_ts = time.monotonic()
         return img
 
+    def screenshot(self) -> np.ndarray:
+        """Return latest scrcpy stream frame if connected/fresh, else fallback to fast RAW screencap."""
+        cached = self.get_latest_frame(copy=True)
+        if cached is not None:
+            return cached
+        return self._capture_screencap()
+
     def force_refresh(self) -> np.ndarray:
-        """Capture a fresh screenshot immediately."""
-        return self.screenshot()
+        """Capture a fresh screenshot immediately and restart stalled scrcpy stream if needed."""
+        stale = (time.monotonic() - self.latest_frame_timestamp()) > 3.0
+        img = self._capture_screencap()
+        if self._enable_stream and stale and not self._stream_connected:
+            self.start_scrcpy_stream()
+        return img.copy()
 
     def tap(self, x: int, y: int, duration_ms: int = 50) -> None:
         """Inject tap (or long-press swipe when duration_ms > 120) via ADB."""
@@ -329,6 +554,6 @@ class ADBClient(DeviceDriver):
         return None
 
     def close(self) -> None:
-        """No persistent background stream to tear down."""
-        return
+        """Tear down scrcpy background stream and port forwarding."""
+        self.stop_scrcpy_stream()
 
