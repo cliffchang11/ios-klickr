@@ -35,7 +35,8 @@ class ScreenCanvas(QWidget):
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.setMinimumSize(180, 320)
+        self.setMinimumSize(100, 180)
+        self.setMouseTracking(True)
         self._frame_bgr: Optional[np.ndarray] = None
         self._pixmap: Optional[QPixmap] = None
         self._draw_rect = QRect()

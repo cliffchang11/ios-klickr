@@ -365,5 +365,107 @@ def test_condition_thumb_uncropped_and_detail_dialog(tmp_path) -> None:
     win.close()
 
 
+def test_mini_stealth_mode_lifecycle_overlay_opacity_pin_and_esc(tmp_path) -> None:
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QKeyEvent, QMouseEvent
+
+    app = _get_app()
+    win = MainWindow()
+    win._config_path = tmp_path / "settings.json"
+    win.resize(1280, 840)
+    win.show()
+    app.processEvents()
+
+    # Enter mini stealth mode via toolbar button
+    win.btn_mini_mode.click()
+    app.processEvents()
+    assert win._mini_mode is True
+    assert win.toolbar_bar.isHidden() is True
+    assert win.right_scroll.isHidden() is True
+    assert win.footer_bar.isHidden() is True
+    assert win.left_box.isHidden() is False
+    assert win.canvas.isHidden() is False
+    assert bool(win.windowFlags() & Qt.WindowType.FramelessWindowHint) is True
+    assert bool(win.windowFlags() & Qt.WindowType.WindowStaysOnTopHint) is False
+    assert win.size().width() == 190 and win.size().height() == 400
+    assert win.minimumWidth() == 120 and win.minimumHeight() == 250
+    assert abs(win.windowOpacity() - 0.75) < 0.02
+    assert win._mini_overlay.isHidden() is True
+
+    # Hover near top edge shows control strip; moving away hides it
+    top_pos = QPointF(50, 10)
+    hover_top = QMouseEvent(
+        QEvent.Type.MouseMove,
+        top_pos,
+        QPointF(win.left_box.mapToGlobal(top_pos.toPoint())),
+        Qt.MouseButton.NoButton,
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    app.sendEvent(win.canvas, hover_top)
+    app.processEvents()
+    assert win._mini_overlay.isHidden() is False
+
+    mid_pos = QPointF(50, 120)
+    hover_mid = QMouseEvent(
+        QEvent.Type.MouseMove,
+        mid_pos,
+        QPointF(win.left_box.mapToGlobal(mid_pos.toPoint())),
+        Qt.MouseButton.NoButton,
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    app.sendEvent(win.canvas, hover_mid)
+    app.processEvents()
+    assert win._mini_overlay.isHidden() is True
+
+    # Opacity cycle: 0.75 -> 0.45 -> 1.0 -> 0.75
+    win._mini_overlay.btn_opacity.click()
+    assert abs(win.windowOpacity() - 0.45) < 0.02
+    win._mini_overlay.btn_opacity.click()
+    assert abs(win.windowOpacity() - 1.0) < 0.02
+    win._mini_overlay.btn_opacity.click()
+    assert abs(win.windowOpacity() - 0.75) < 0.02
+
+    # Pin toggle
+    win._mini_overlay.btn_pin.click()
+    assert bool(win.windowFlags() & Qt.WindowType.WindowStaysOnTopHint) is True
+    win._mini_overlay.btn_pin.click()
+    assert bool(win.windowFlags() & Qt.WindowType.WindowStaysOnTopHint) is False
+
+    # Remote control sync
+    win._mini_overlay.btn_remote.click()
+    assert win.btn_remote_ctrl.isChecked() is True
+    assert win.canvas._remote_control is True
+    win._mini_overlay.btn_remote.click()
+    assert win.btn_remote_ctrl.isChecked() is False
+
+    # Esc boss-key minimizes window
+    esc = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+    app.sendEvent(win, esc)
+    app.processEvents()
+    assert win.isMinimized() is True
+    win.showNormal()
+    app.processEvents()
+
+    # Resize to custom compact size, restore, then re-enter to verify memory
+    win.resize(150, 310)
+    app.processEvents()
+    win._mini_overlay.btn_restore.click()
+    app.processEvents()
+    assert win._mini_mode is False
+    assert win.toolbar_bar.isHidden() is False
+    assert win.right_scroll.isHidden() is False
+    assert win.footer_bar.isHidden() is False
+    assert abs(win.windowOpacity() - 1.0) < 0.02
+    assert bool(win.windowFlags() & Qt.WindowType.FramelessWindowHint) is False
+
+    win.btn_mini_mode.click()
+    app.processEvents()
+    assert win.size().width() == 150 and win.size().height() == 310
+    win.close()
+
+
+
 
 

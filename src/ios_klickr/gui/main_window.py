@@ -8,8 +8,8 @@ import threading
 from typing import Optional
 
 import numpy as np
-from PySide6.QtCore import Qt, QObject, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QPixmap
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -108,6 +108,75 @@ class _WorkerBridge(QObject):
     install_done_signal = Signal(bool, str, object) # (success, message, ConnectedDevice or None)
 
 
+class _MiniControlOverlay(QFrame):
+    """Floating top control strip shown on hover during mini/stealth mode."""
+
+    def __init__(self, target_window: "MainWindow", parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._target = target_window
+        self._drag_offset: Optional[QPoint] = None
+        self.setObjectName("miniOverlay")
+        self.setStyleSheet(
+            "QFrame#miniOverlay { background-color: rgba(15, 23, 42, 220); "
+            "border-bottom: 1px solid rgba(249, 115, 22, 160); border-radius: 4px; }"
+            "QFrame#miniOverlay QPushButton { background: transparent; color: #e2e8f0; "
+            "border: none; border-radius: 3px; font-size: 12px; padding: 1px 4px; min-width: 20px; min-height: 20px; }"
+            "QFrame#miniOverlay QPushButton:hover { background-color: rgba(249, 115, 22, 90); color: #ffffff; }"
+            "QFrame#miniOverlay QPushButton:checked { background-color: rgba(249, 115, 22, 180); color: #ffffff; }"
+        )
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(4, 2, 4, 2)
+        layout.setSpacing(2)
+
+        self.drag_hint = QLabel("⋮⋮")
+        self.drag_hint.setStyleSheet("color: #94a3b8; font-size: 11px; padding-left: 2px;")
+        self.drag_hint.setToolTip("按住此處拖曳移動小窗")
+        layout.addWidget(self.drag_hint, stretch=1)
+
+        self.btn_remote = QPushButton("🖱")
+        self.btn_remote.setCheckable(True)
+        self.btn_remote.setToolTip("開關滑鼠控手機")
+        self.btn_opacity = QPushButton("◐")
+        self.btn_opacity.setToolTip("切換透明度 (75% / 45% / 100%)")
+        self.btn_pin = QPushButton("📌")
+        self.btn_pin.setCheckable(True)
+        self.btn_pin.setToolTip("切換永遠置頂")
+        self.btn_minimize = QPushButton("—")
+        self.btn_minimize.setToolTip("最小化 (Esc)")
+        self.btn_restore = QPushButton("⤢")
+        self.btn_restore.setToolTip("還原完整視窗 (Ctrl+M)")
+
+        for btn in (
+            self.btn_remote,
+            self.btn_opacity,
+            self.btn_pin,
+            self.btn_minimize,
+            self.btn_restore,
+        ):
+            layout.addWidget(btn)
+
+    def mousePressEvent(self, event) -> None:  # type: ignore[override]
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = event.globalPosition().toPoint() - self._target.frameGeometry().topLeft()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # type: ignore[override]
+        if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            self._target.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # type: ignore[override]
+        if event.button() == Qt.MouseButton.LeftButton and self._drag_offset is not None:
+            self._drag_offset = None
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
 class MainWindow(QMainWindow):
     """Klick'r-style desktop control panel for iOS automation via WDA."""
 
@@ -170,6 +239,7 @@ class MainWindow(QMainWindow):
         root.setObjectName("rootWidget")
         self.setCentralWidget(root)
         main_layout = QVBoxLayout(root)
+        self._main_layout = main_layout
         main_layout.setContentsMargins(10, 10, 10, 10)
         main_layout.setSpacing(8)
 
@@ -225,6 +295,8 @@ class MainWindow(QMainWindow):
         self.btn_remote_ctrl.setToolTip("開啟後可在左側畫面直接左鍵點擊或拖曳操控手機")
         self.btn_toggle_panel = QPushButton("◧ 收合編輯")
         self.btn_toggle_panel.setToolTip("收合右側編輯區，切換為精簡掛機視窗")
+        self.btn_mini_mode = QPushButton("🕵 迷你小窗")
+        self.btn_mini_mode.setToolTip("切換為無邊框低調迷你小窗模式 (Ctrl+M)")
 
         self.btn_more_menu = QPushButton("⋯ 更多")
         self.more_menu = QMenu(self)
@@ -249,6 +321,7 @@ class MainWindow(QMainWindow):
             self.btn_power_save,
             self.btn_remote_ctrl,
             self.btn_toggle_panel,
+            self.btn_mini_mode,
             self.btn_more_menu,
         ):
             toolbar.addWidget(w)
@@ -262,6 +335,7 @@ class MainWindow(QMainWindow):
         self.left_box = QWidget()
         self.left_box.setMinimumWidth(0)
         left_layout = QVBoxLayout(self.left_box)
+        self._left_layout = left_layout
         left_layout.setContentsMargins(2, 2, 2, 2)
         left_layout.setSpacing(6)
         self.canvas = ScreenCanvas()
@@ -325,7 +399,23 @@ class MainWindow(QMainWindow):
         self._expanded_height = 840
         self._panel_collapsed = False
         self._preview_hidden = False
+        self._mini_mode = False
+        self._prev_panel_collapsed = False
+        self._mini_opacity_levels = (0.75, 0.45, 1.0)
+        self._mini_opacity_idx = 0
+        self._mini_pinned = False
+        self._mini_geometry: Optional[list[int]] = None
+        self._normal_geometry: Optional[tuple[int, int, int, int]] = None
+        self._mini_resize_edge = 0
+        self._mini_resize_origin: Optional[tuple[QPoint, tuple[int, int]]] = None
         self.setMinimumSize(220, 60)
+
+        self._mini_overlay = _MiniControlOverlay(self, self.left_box)
+        self._mini_overlay.hide()
+        self.canvas.installEventFilter(self)
+        self.left_box.installEventFilter(self)
+        self._mini_shortcut = QShortcut(QKeySequence("Ctrl+M"), self)
+        self._mini_shortcut.activated.connect(self._toggle_mini_mode)
 
         self._connect_signals()
 
@@ -578,6 +668,12 @@ class MainWindow(QMainWindow):
         self.btn_mhn_guard.toggled.connect(self._on_mhn_guard_toggled)
         self.act_toggle_preview.triggered.connect(self._on_toggle_preview)
         self.btn_toggle_panel.clicked.connect(self._on_toggle_right_panel)
+        self.btn_mini_mode.clicked.connect(self._toggle_mini_mode)
+        self._mini_overlay.btn_remote.clicked.connect(self._on_mini_remote_clicked)
+        self._mini_overlay.btn_opacity.clicked.connect(self._on_mini_opacity_cycle)
+        self._mini_overlay.btn_pin.clicked.connect(self._on_mini_pin_toggled)
+        self._mini_overlay.btn_minimize.clicked.connect(self.showMinimized)
+        self._mini_overlay.btn_restore.clicked.connect(self._toggle_mini_mode)
         self.btn_log_clear.clicked.connect(self.log_view.clear)
         self.btn_log_toggle.clicked.connect(self._on_toggle_log_panel)
 
@@ -641,6 +737,7 @@ class MainWindow(QMainWindow):
 
     def _on_remote_ctrl_toggled(self, checked: bool) -> None:
         self.canvas.set_remote_control(checked)
+        self._mini_overlay.btn_remote.setChecked(checked)
         self._append_log(
             f"🖱 滑鼠遠控手機：{'已開啟（左鍵點擊／拖曳滑動手機）' if checked else '已關閉'}"
         )
@@ -706,6 +803,9 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event) -> None:  # type: ignore[override]
         super().resizeEvent(event)
+        if self._mini_mode:
+            self._update_mini_overlay_geometry()
+            return
         if hasattr(self, "splitter") and not self._preview_hidden and not self._panel_collapsed:
             target = (
                 Qt.Orientation.Vertical
@@ -714,6 +814,159 @@ class MainWindow(QMainWindow):
             )
             if self.splitter.orientation() != target:
                 self.splitter.setOrientation(target)
+
+    def _update_mini_overlay_geometry(self) -> None:
+        w = max(100, self.left_box.width() - 4)
+        self._mini_overlay.setGeometry(2, 2, w, 28)
+        self._mini_overlay.raise_()
+
+    def _on_mini_remote_clicked(self, checked: bool) -> None:
+        self.btn_remote_ctrl.setChecked(checked)
+
+    def _on_mini_opacity_cycle(self) -> None:
+        self._mini_opacity_idx = (self._mini_opacity_idx + 1) % len(self._mini_opacity_levels)
+        pct = int(round(self._mini_opacity_levels[self._mini_opacity_idx] * 100))
+        self._mini_overlay.btn_opacity.setToolTip(f"切換透明度 (目前 {pct}%)")
+        if self._mini_mode:
+            self.setWindowOpacity(self._mini_opacity_levels[self._mini_opacity_idx])
+
+    def _on_mini_pin_toggled(self, checked: bool) -> None:
+        self._mini_pinned = checked
+        if self._mini_mode:
+            self._apply_mini_window_flags(True)
+
+    def _apply_mini_window_flags(self, mini: bool) -> None:
+        was_visible = self.isVisible()
+        flags = self.windowFlags()
+        if mini:
+            flags |= Qt.WindowType.FramelessWindowHint
+            if self._mini_pinned:
+                flags |= Qt.WindowType.WindowStaysOnTopHint
+            else:
+                flags &= ~Qt.WindowType.WindowStaysOnTopHint
+        else:
+            flags &= ~Qt.WindowType.FramelessWindowHint
+            flags &= ~Qt.WindowType.WindowStaysOnTopHint
+        if flags != self.windowFlags():
+            self.setWindowFlags(flags)
+            if was_visible:
+                self.show()
+
+    def _toggle_mini_mode(self) -> None:
+        """Toggle between normal full UI and frameless stealth mini window."""
+        if not self._mini_mode:
+            self._mini_mode = True
+            self._normal_geometry = (self.x(), self.y(), self.width(), self.height())
+            self._prev_panel_collapsed = self._panel_collapsed
+            if self._preview_hidden:
+                self._preview_hidden = False
+                self.left_box.setVisible(True)
+                self.canvas.setVisible(True)
+                self.act_toggle_preview.setText("👁 隱藏畫面預覽")
+                if isinstance(self._device, WDAClient):
+                    self._preview_timer.start()
+
+            self.toolbar_bar.setVisible(False)
+            self.right_scroll.setVisible(False)
+            self.right_box.setVisible(False)
+            self.footer_bar.setVisible(False)
+            self._main_layout.setContentsMargins(2, 2, 2, 2)
+            self._left_layout.setContentsMargins(0, 0, 0, 0)
+            self.setMinimumSize(120, 250)
+            self.canvas.setMinimumSize(100, 180)
+            self._mini_overlay.btn_remote.setChecked(self.btn_remote_ctrl.isChecked())
+            self._mini_overlay.btn_pin.setChecked(self._mini_pinned)
+            self._apply_mini_window_flags(True)
+            self.setWindowOpacity(self._mini_opacity_levels[self._mini_opacity_idx])
+
+            if self._mini_geometry and len(self._mini_geometry) == 4:
+                mx, my, mw, mh = self._mini_geometry
+                self.setGeometry(mx, my, max(120, mw), max(250, mh))
+            else:
+                self.resize(190, 400)
+            self._update_mini_overlay_geometry()
+            self._mini_overlay.hide()
+        else:
+            self._mini_geometry = [self.x(), self.y(), self.width(), self.height()]
+            self._save_settings()
+            self._mini_mode = False
+            self._mini_resize_edge = 0
+            self._mini_resize_origin = None
+            self._mini_overlay.hide()
+            self.setWindowOpacity(1.0)
+            self._apply_mini_window_flags(False)
+            self._main_layout.setContentsMargins(10, 10, 10, 10)
+            self._left_layout.setContentsMargins(2, 2, 2, 2)
+            self.setMinimumSize(220, 60)
+            self.canvas.setMinimumSize(180, 320)
+            self.toolbar_bar.setVisible(True)
+            self.footer_bar.setVisible(True)
+            if not self._prev_panel_collapsed:
+                self.right_scroll.setVisible(True)
+                self.right_box.setVisible(True)
+            if self._normal_geometry is not None:
+                self.setGeometry(*self._normal_geometry)
+
+    def eventFilter(self, watched, event) -> bool:  # type: ignore[override]
+        if self._mini_mode and watched in (self.canvas, self.left_box):
+            etype = event.type()
+            if etype == QEvent.Type.MouseMove:
+                pos = self.left_box.mapFromGlobal(event.globalPosition().toPoint())
+                w, h = self.left_box.width(), self.left_box.height()
+                if self._mini_resize_origin is not None:
+                    start_gpos, (sw, sh) = self._mini_resize_origin
+                    delta = event.globalPosition().toPoint() - start_gpos
+                    nw = max(120, sw + delta.x()) if (self._mini_resize_edge & 1) else self.width()
+                    nh = max(250, sh + delta.y()) if (self._mini_resize_edge & 2) else self.height()
+                    self.resize(nw, nh)
+                    return True
+                edge = (1 if pos.x() >= w - 7 else 0) | (2 if pos.y() >= h - 7 else 0)
+                if edge == 3:
+                    self.canvas.setCursor(Qt.CursorShape.SizeFDiagCursor)
+                elif edge == 1:
+                    self.canvas.setCursor(Qt.CursorShape.SizeHorCursor)
+                elif edge == 2:
+                    self.canvas.setCursor(Qt.CursorShape.SizeVerCursor)
+                elif watched is self.canvas:
+                    self.canvas.setCursor(
+                        Qt.CursorShape.PointingHandCursor
+                        if self.btn_remote_ctrl.isChecked()
+                        else Qt.CursorShape.ArrowCursor
+                    )
+                if 0 <= pos.y() <= 34 and 0 <= pos.x() <= w:
+                    self._update_mini_overlay_geometry()
+                    self._mini_overlay.show()
+                elif pos.y() > 42 and self._mini_overlay._drag_offset is None:
+                    self._mini_overlay.hide()
+            elif etype == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+                pos = self.left_box.mapFromGlobal(event.globalPosition().toPoint())
+                w, h = self.left_box.width(), self.left_box.height()
+                edge = (1 if pos.x() >= w - 7 else 0) | (2 if pos.y() >= h - 7 else 0)
+                if edge:
+                    self._mini_resize_edge = edge
+                    self._mini_resize_origin = (
+                        event.globalPosition().toPoint(),
+                        (self.width(), self.height()),
+                    )
+                    return True
+            elif etype == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+                if self._mini_resize_origin is not None:
+                    self._mini_resize_origin = None
+                    self._mini_resize_edge = 0
+                    self._mini_geometry = [self.x(), self.y(), self.width(), self.height()]
+                    self._save_settings()
+                    return True
+            elif etype == QEvent.Type.Leave:
+                if self._mini_resize_origin is None and not self.left_box.underMouse():
+                    self._mini_overlay.hide()
+        return super().eventFilter(watched, event)
+
+    def keyPressEvent(self, event) -> None:  # type: ignore[override]
+        if self._mini_mode and event.key() == Qt.Key.Key_Escape:
+            self.showMinimized()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def _on_toggle_right_panel(self) -> None:
         """Collapse or expand the right editor panel and allow compact window resizing."""
@@ -1279,6 +1532,8 @@ class MainWindow(QMainWindow):
             if self._last_search_area is not None:
                 a = self._last_search_area
                 payload["last_search_area"] = [a.left, a.top, a.right, a.bottom]
+            if self._mini_geometry and len(self._mini_geometry) == 4:
+                payload["mini_geometry"] = [int(v) for v in self._mini_geometry]
             self._config_path.write_text(
                 json.dumps(payload, ensure_ascii=False),
                 encoding="utf-8",
@@ -1298,6 +1553,9 @@ class MainWindow(QMainWindow):
             area = data.get("last_search_area")
             if isinstance(area, list) and len(area) == 4:
                 self._last_search_area = Rect(int(area[0]), int(area[1]), int(area[2]), int(area[3]))
+            mgeo = data.get("mini_geometry")
+            if isinstance(mgeo, list) and len(mgeo) == 4:
+                self._mini_geometry = [int(v) for v in mgeo]
             last_path = data.get("last_scenario_path")
             if last_path and Path(last_path).is_file():
                 self._load_scenario_file(last_path, auto=True)
@@ -2055,6 +2313,9 @@ class MainWindow(QMainWindow):
         self._append_log("自動化腳本已停止。")
 
     def closeEvent(self, event) -> None:  # noqa: N802, ANN001
+        if self._mini_mode:
+            self._mini_geometry = [self.x(), self.y(), self.width(), self.height()]
+            self._save_settings()
         if self._autosave_timer.isActive():
             self._autosave_timer.stop()
             self._perform_autosave()
