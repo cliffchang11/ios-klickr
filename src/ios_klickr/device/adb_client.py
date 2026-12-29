@@ -323,9 +323,9 @@ class ADBClient(DeviceDriver):
                     "com.genymobile.scrcpy.Server",
                     "5.2",
                     "log_level=warn",
-                    "max_size=720",
-                    "video_bit_rate=1500000",
-                    "max_fps=12",
+                    "max_size=960",
+                    "video_bit_rate=2500000",
+                    "max_fps=30",
                     "tunnel_forward=true",
                     "audio=false",
                     "control=true",
@@ -337,6 +337,7 @@ class ADBClient(DeviceDriver):
             time.sleep(0.6)
             sock = socket.create_connection(("127.0.0.1", port), timeout=4.0)
             sock.settimeout(5.0)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             ctrl = socket.create_connection(("127.0.0.1", port), timeout=4.0)
             ctrl.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             with self._ctrl_lock:
@@ -357,6 +358,8 @@ class ADBClient(DeviceDriver):
             if _recv_exact(81) is None:
                 return
             codec = av.CodecContext.create("h264", "r")
+            codec.flags |= av.codec.context.Flags.low_delay
+            codec.thread_type = "SLICE"
             cfg = b""
             self._stream_connected = True
             while not self._stream_stop.is_set():
