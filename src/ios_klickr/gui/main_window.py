@@ -1159,6 +1159,7 @@ class MainWindow(QMainWindow):
         self._device = client
         w, h = client.screen_size
         self.canvas.set_device_screen_size(w, h)
+        self.canvas.set_remote_control(self.btn_remote_ctrl.isChecked())
         if isinstance(client, WDAClient):
             self.btn_run.setEnabled(True)
             self.btn_remote_ctrl.setEnabled(True)

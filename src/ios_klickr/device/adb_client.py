@@ -287,6 +287,12 @@ class ADBClient(DeviceDriver):
         self._stream_thread = None
 
     def _scrcpy_loop(self, server_jar: Path) -> None:
+        while not self._stream_stop.is_set():
+            self._run_scrcpy_session(server_jar)
+            if not self._stream_stop.is_set():
+                time.sleep(0.8)
+
+    def _run_scrcpy_session(self, server_jar: Path) -> None:
         import av
 
         sock: Optional[socket.socket] = None
@@ -342,6 +348,16 @@ class ADBClient(DeviceDriver):
             ctrl.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             with self._ctrl_lock:
                 self._ctrl_sock = ctrl
+
+            def _drain_ctrl() -> None:
+                while not self._stream_stop.is_set():
+                    try:
+                        if not ctrl.recv(4096):
+                            break
+                    except OSError:
+                        break
+
+            threading.Thread(target=_drain_ctrl, daemon=True).start()
 
             def _recv_exact(n: int) -> Optional[bytes]:
                 buf = bytearray()
@@ -399,6 +415,17 @@ class ADBClient(DeviceDriver):
                     sock.close()
                 except OSError:
                     pass
+            if self._srv_proc and self._srv_proc.poll() is None:
+                self._srv_proc.terminate()
+            self._srv_proc = None
+            if self._forward_port is not None:
+                subprocess.run(
+                    [self._adb_path, "-s", self.serial, "forward", "--remove", f"tcp:{self._forward_port}"],
+                    capture_output=True,
+                    timeout=3.0,
+                    check=False,
+                )
+                self._forward_port = None
 
     def connect(self) -> None:
         """Verify device reachability, cache screen resolution, and start scrcpy stream if available."""
