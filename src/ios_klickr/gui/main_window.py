@@ -9,7 +9,7 @@ from typing import Optional
 
 import numpy as np
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -136,6 +136,9 @@ class _MiniControlOverlay(QFrame):
         self.btn_remote = QPushButton("🖱")
         self.btn_remote.setCheckable(True)
         self.btn_remote.setToolTip("開關滑鼠控手機")
+        self.btn_gray = QPushButton("🌑")
+        self.btn_gray.setCheckable(True)
+        self.btn_gray.setToolTip("開關低調灰階顯示")
         self.btn_opacity = QPushButton("◐")
         self.btn_opacity.setToolTip("切換透明度 (75% / 45% / 100%)")
         self.btn_pin = QPushButton("📌")
@@ -148,6 +151,7 @@ class _MiniControlOverlay(QFrame):
 
         for btn in (
             self.btn_remote,
+            self.btn_gray,
             self.btn_opacity,
             self.btn_pin,
             self.btn_minimize,
@@ -303,9 +307,22 @@ class MainWindow(QMainWindow):
         self.act_usb_check = QAction("檢查 USB / WDA 狀態", self)
         self.act_refresh = QAction("🔄 強制刷新畫面", self)
         self.act_toggle_preview = QAction("👁 隱藏畫面預覽", self)
+        self.preview_scale_menu = QMenu("🔍 預覽大小", self)
+        self._scale_group = QActionGroup(self)
+        self._scale_group.setExclusive(True)
+        self.act_scale_100 = QAction("100% 適應視窗", self, checkable=True)
+        self.act_scale_65 = QAction("65% 中型預覽", self, checkable=True)
+        self.act_scale_40 = QAction("40% 低調小圖", self, checkable=True)
+        self.act_scale_100.setChecked(True)
+        for act in (self.act_scale_100, self.act_scale_65, self.act_scale_40):
+            self._scale_group.addAction(act)
+            self.preview_scale_menu.addAction(act)
+        self.act_stealth_gray = QAction("🌑 低調灰階顯示", self, checkable=True)
         self.more_menu.addAction(self.act_usb_check)
         self.more_menu.addAction(self.act_refresh)
         self.more_menu.addSeparator()
+        self.more_menu.addMenu(self.preview_scale_menu)
+        self.more_menu.addAction(self.act_stealth_gray)
         self.more_menu.addAction(self.act_toggle_preview)
         self.btn_more_menu.setMenu(self.more_menu)
 
@@ -408,6 +425,8 @@ class MainWindow(QMainWindow):
         self._normal_geometry: Optional[tuple[int, int, int, int]] = None
         self._mini_resize_edge = 0
         self._mini_resize_origin: Optional[tuple[QPoint, tuple[int, int]]] = None
+        self._preview_scale: float = 1.0
+        self._stealth_grayscale: bool = False
         self.setMinimumSize(220, 60)
 
         self._mini_overlay = _MiniControlOverlay(self, self.left_box)
@@ -667,9 +686,14 @@ class MainWindow(QMainWindow):
         self.btn_remote_ctrl.toggled.connect(self._on_remote_ctrl_toggled)
         self.btn_mhn_guard.toggled.connect(self._on_mhn_guard_toggled)
         self.act_toggle_preview.triggered.connect(self._on_toggle_preview)
+        self.act_scale_100.triggered.connect(lambda: self._set_preview_scale(1.0))
+        self.act_scale_65.triggered.connect(lambda: self._set_preview_scale(0.65))
+        self.act_scale_40.triggered.connect(lambda: self._set_preview_scale(0.40))
+        self.act_stealth_gray.toggled.connect(self._on_stealth_gray_toggled)
         self.btn_toggle_panel.clicked.connect(self._on_toggle_right_panel)
         self.btn_mini_mode.clicked.connect(self._toggle_mini_mode)
         self._mini_overlay.btn_remote.clicked.connect(self._on_mini_remote_clicked)
+        self._mini_overlay.btn_gray.clicked.connect(self._on_mini_gray_clicked)
         self._mini_overlay.btn_opacity.clicked.connect(self._on_mini_opacity_cycle)
         self._mini_overlay.btn_pin.clicked.connect(self._on_mini_pin_toggled)
         self._mini_overlay.btn_minimize.clicked.connect(self.showMinimized)
@@ -823,6 +847,34 @@ class MainWindow(QMainWindow):
     def _on_mini_remote_clicked(self, checked: bool) -> None:
         self.btn_remote_ctrl.setChecked(checked)
 
+    def _on_mini_gray_clicked(self, checked: bool) -> None:
+        self.act_stealth_gray.setChecked(checked)
+
+    def _on_stealth_gray_toggled(self, checked: bool) -> None:
+        self._stealth_grayscale = bool(checked)
+        self._mini_overlay.btn_gray.setChecked(self._stealth_grayscale)
+        self.canvas.set_stealth_grayscale(self._stealth_grayscale)
+        self._save_settings()
+
+    def _set_preview_scale(self, scale: float, *, save: bool = True) -> None:
+        scale = max(0.40, min(1.0, float(scale)))
+        self._preview_scale = scale
+        if scale >= 0.90:
+            self.act_scale_100.setChecked(True)
+        elif scale >= 0.55:
+            self.act_scale_65.setChecked(True)
+        else:
+            self.act_scale_40.setChecked(True)
+        if not self._mini_mode:
+            self.canvas.set_preview_scale(scale)
+            if not self._panel_collapsed and not self._preview_hidden:
+                total = sum(self.splitter.sizes()) or max(600, self.width())
+                left_w = 460 if scale >= 0.90 else (300 if scale >= 0.55 else 200)
+                left_w = min(left_w, max(160, int(total * 0.45)))
+                self.splitter.setSizes([left_w, max(200, total - left_w)])
+        if save:
+            self._save_settings()
+
     def _on_mini_opacity_cycle(self) -> None:
         self._mini_opacity_idx = (self._mini_opacity_idx + 1) % len(self._mini_opacity_levels)
         pct = int(round(self._mini_opacity_levels[self._mini_opacity_idx] * 100))
@@ -874,7 +926,9 @@ class MainWindow(QMainWindow):
             self._left_layout.setContentsMargins(0, 0, 0, 0)
             self.setMinimumSize(120, 250)
             self.canvas.setMinimumSize(100, 180)
+            self.canvas.set_preview_scale(1.0)
             self._mini_overlay.btn_remote.setChecked(self.btn_remote_ctrl.isChecked())
+            self._mini_overlay.btn_gray.setChecked(self._stealth_grayscale)
             self._mini_overlay.btn_pin.setChecked(self._mini_pinned)
             self._apply_mini_window_flags(True)
             self.setWindowOpacity(self._mini_opacity_levels[self._mini_opacity_idx])
@@ -899,6 +953,7 @@ class MainWindow(QMainWindow):
             self._left_layout.setContentsMargins(2, 2, 2, 2)
             self.setMinimumSize(220, 60)
             self.canvas.setMinimumSize(180, 320)
+            self.canvas.set_preview_scale(self._preview_scale)
             self.toolbar_bar.setVisible(True)
             self.footer_bar.setVisible(True)
             if not self._prev_panel_collapsed:
@@ -1534,6 +1589,8 @@ class MainWindow(QMainWindow):
                 payload["last_search_area"] = [a.left, a.top, a.right, a.bottom]
             if self._mini_geometry and len(self._mini_geometry) == 4:
                 payload["mini_geometry"] = [int(v) for v in self._mini_geometry]
+            payload["preview_scale"] = float(self._preview_scale)
+            payload["stealth_grayscale"] = bool(self._stealth_grayscale)
             self._config_path.write_text(
                 json.dumps(payload, ensure_ascii=False),
                 encoding="utf-8",
@@ -1556,6 +1613,10 @@ class MainWindow(QMainWindow):
             mgeo = data.get("mini_geometry")
             if isinstance(mgeo, list) and len(mgeo) == 4:
                 self._mini_geometry = [int(v) for v in mgeo]
+            if "preview_scale" in data:
+                self._set_preview_scale(float(data["preview_scale"]), save=False)
+            if "stealth_grayscale" in data:
+                self.act_stealth_gray.setChecked(bool(data["stealth_grayscale"]))
             last_path = data.get("last_scenario_path")
             if last_path and Path(last_path).is_file():
                 self._load_scenario_file(last_path, auto=True)

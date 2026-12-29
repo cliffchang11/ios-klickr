@@ -466,6 +466,108 @@ def test_mini_stealth_mode_lifecycle_overlay_opacity_pin_and_esc(tmp_path) -> No
     win.close()
 
 
+def test_preview_scale_and_stealth_grayscale_with_raw_roi(tmp_path) -> None:
+    import cv2
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from ios_klickr.gui.screen_canvas import InteractionMode
+
+    app = _get_app()
+    cfg = tmp_path / "settings.json"
+    win = MainWindow()
+    win._config_path = cfg
+    win.resize(1280, 840)
+    win.show()
+    app.processEvents()
+
+    # Colorful synthetic frame (bright orange/blue BGR)
+    frame = np.zeros((1000, 500, 3), dtype=np.uint8)
+    frame[:, :] = (20, 140, 250)  # B=20, G=140, R=250
+    win.canvas.set_device_screen_size(500, 1000)
+    win.canvas.set_frame(frame)
+    win.canvas.repaint()
+
+    full_rect = win.canvas._compute_draw_rect()
+    assert full_rect.width() > 200
+
+    # Switch to 40% preview scale -> smaller draw rect anchored top-left & narrower left splitter
+    win.act_scale_40.trigger()
+    app.processEvents()
+    win.canvas.repaint()
+    small_rect = win.canvas._compute_draw_rect()
+    assert small_rect.x() == 6 and small_rect.y() == 6
+    assert small_rect.width() <= int(full_rect.width() * 0.45) + 4
+    assert win.splitter.sizes()[0] <= 240
+
+    # Remote tap at center of scaled draw rect maps accurately to device center (250, 500)
+    tapped: list[tuple[int, int]] = []
+    win.canvas.remote_tap.connect(lambda x, y: tapped.append((x, y)))
+    win.canvas.set_remote_control(True)
+    center = QPointF(small_rect.center())
+    for etype in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
+        app.sendEvent(
+            win.canvas,
+            QMouseEvent(
+                etype,
+                center,
+                QPointF(win.canvas.mapToGlobal(center.toPoint())),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton if etype == QEvent.Type.MouseButtonPress else Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            ),
+        )
+    assert len(tapped) == 1
+    assert abs(tapped[0][0] - 250) <= 10 and abs(tapped[0][1] - 500) <= 10
+
+    # Enable stealth grayscale -> displayed pixmap becomes dimmed gray, but ROI crop stays raw color
+    win.act_stealth_gray.setChecked(True)
+    app.processEvents()
+    assert win._mini_overlay.btn_gray.isChecked() is True
+    qimg = win.canvas._pixmap.toImage()
+    px_color = qimg.pixelColor(10, 10)
+    assert px_color.red() == px_color.green() == px_color.blue()
+    assert px_color.red() < 140
+
+    captured_roi: list[bytes] = []
+    win.canvas.roi_selected.connect(lambda _r, b: captured_roi.append(b))
+    win.canvas.set_mode(InteractionMode.SELECT_ROI)
+    p1 = QPointF(small_rect.left() + 5, small_rect.top() + 5)
+    p2 = QPointF(small_rect.right() - 5, small_rect.bottom() - 5)
+    app.sendEvent(
+        win.canvas,
+        QMouseEvent(QEvent.Type.MouseButtonPress, p1, p1, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier),
+    )
+    app.sendEvent(
+        win.canvas,
+        QMouseEvent(QEvent.Type.MouseButtonRelease, p2, p2, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier),
+    )
+    assert len(captured_roi) == 1
+    decoded = cv2.imdecode(np.frombuffer(captured_roi[0], np.uint8), cv2.IMREAD_COLOR)
+    assert int(decoded[0, 0, 0]) == 20 and int(decoded[0, 0, 2]) == 250
+
+    # Entering mini mode uses 1.0 canvas scale; restoring returns to 0.40
+    win.btn_mini_mode.click()
+    app.processEvents()
+    assert abs(win.canvas._preview_scale - 1.0) < 0.01
+    win._mini_overlay.btn_gray.click()
+    assert win.act_stealth_gray.isChecked() is False
+    win._mini_overlay.btn_gray.click()
+    assert win.act_stealth_gray.isChecked() is True
+    win._mini_overlay.btn_restore.click()
+    app.processEvents()
+    assert abs(win.canvas._preview_scale - 0.40) < 0.01
+    win.close()
+
+    # Settings persistence on new MainWindow
+    win2 = MainWindow()
+    win2._config_path = cfg
+    win2._auto_load_last_scenario()
+    assert abs(win2._preview_scale - 0.40) < 0.01
+    assert win2.act_stealth_gray.isChecked() is True
+    win2.close()
+
+
+
 
 
 

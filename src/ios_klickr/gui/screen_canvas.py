@@ -51,6 +51,32 @@ class ScreenCanvas(QWidget):
         self._remote_control: bool = False
         self._remote_press: Optional[QPoint] = None
         self._remote_curr: Optional[QPoint] = None
+        self._preview_scale: float = 1.0
+        self._stealth_grayscale: bool = False
+
+    def set_preview_scale(self, scale: float) -> None:
+        """Set visual preview scale factor (e.g. 1.0, 0.65, 0.4) without altering logical coordinates."""
+        self._preview_scale = max(0.25, min(1.0, float(scale)))
+        self.update()
+
+    def set_stealth_grayscale(self, enabled: bool) -> None:
+        """Toggle low-contrast dimmed grayscale display (keeps raw BGR frame intact for ROI/matching)."""
+        self._stealth_grayscale = bool(enabled)
+        self._rebuild_pixmap()
+        self.update()
+
+    def _rebuild_pixmap(self) -> None:
+        if self._frame_bgr is None:
+            return
+        if self._stealth_grayscale:
+            gray = cv2.cvtColor(self._frame_bgr, cv2.COLOR_BGR2GRAY)
+            dimmed = (gray.astype(np.float32) * 0.62).astype(np.uint8)
+            rgb = cv2.cvtColor(dimmed, cv2.COLOR_GRAY2RGB)
+        else:
+            rgb = cv2.cvtColor(self._frame_bgr, cv2.COLOR_BGR2RGB)
+        h, w, ch = rgb.shape
+        qimg = QImage(rgb.data, w, h, ch * w, QImage.Format.Format_RGB888).copy()
+        self._pixmap = QPixmap.fromImage(qimg)
 
     def set_remote_control(self, enabled: bool) -> None:
         """Enable or disable direct mouse tap/swipe forwarding in VIEW mode."""
@@ -81,10 +107,7 @@ class ScreenCanvas(QWidget):
     def set_frame(self, frame_bgr: np.ndarray) -> None:
         """Update the displayed BGR OpenCV frame."""
         self._frame_bgr = frame_bgr
-        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-        h, w, ch = rgb.shape
-        qimg = QImage(rgb.data, w, h, ch * w, QImage.Format.Format_RGB888).copy()
-        self._pixmap = QPixmap.fromImage(qimg)
+        self._rebuild_pixmap()
         self.update()
 
     def set_debug_overlays(
@@ -112,10 +135,13 @@ class ScreenCanvas(QWidget):
             return QRect()
         pw, ph = self._pixmap.width(), self._pixmap.height()
         ww, wh = self.width(), self.height()
-        scale = min(ww / pw, wh / ph)
-        dw, dh = int(pw * scale), int(ph * scale)
-        dx = (ww - dw) // 2
-        dy = (wh - dh) // 2
+        scale = min(ww / pw, wh / ph) * self._preview_scale
+        dw, dh = max(1, int(pw * scale)), max(1, int(ph * scale))
+        if self._preview_scale < 0.99:
+            dx, dy = 6, 6
+        else:
+            dx = (ww - dw) // 2
+            dy = (wh - dh) // 2
         return QRect(dx, dy, dw, dh)
 
     def _logical_size(self) -> tuple[int, int]:
